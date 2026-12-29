@@ -1,0 +1,9 @@
+# His memory, notes, log, models and sign-ins. They live in your user folder and must never be uploaded
+.kuluchi/
+
+# Made by Python while he runs
+__pycache__/
+.pytest_cache/
+
+# Only for choosing his Urdu voice
+Urdu voices.html
