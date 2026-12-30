@@ -80,6 +80,8 @@ class Audio:
     # ---- opening and closing ----
 
     def open(self) -> None:
+        if os.environ.get("KULUCHI_SILENT"):  # for trying out the finished program without a sound
+            raise RuntimeError("KULUCHI_SILENT is set")
         with self._changing:
             self._opened_with = _default_devices()
             self._canceller = AudioProcessingModule(

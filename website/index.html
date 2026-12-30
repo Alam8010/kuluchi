@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kuluchi, the voice assistant who lives on your PC</title>
+<meta name="description" content="A small chicken for your Windows PC. Talk to him in English or Urdu. He answers, looks things up, and uses the mouse and keyboard for you. Free.">
+<meta property="og:title" content="Kuluchi">
+<meta property="og:description" content="Say “Hey Kuluchi” to your PC. A free voice assistant in English and Urdu.">
+<meta property="og:image" content="share.png">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="apple-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="hero" id="hero">
+  <nav aria-label="Main">
+    <a class="name" href="#hero">Kuluchi</a>
+    <span><a href="#models">Models</a> <a href="#install">Installing</a> <a href="privacy.html">Privacy</a></span>
+  </nav>
+  <div class="stage">
+    <div class="words">
+      <h1>Say “Hey&nbsp;Kuluchi.”</h1>
+      <p class="lead">A small chicken who lives on your Windows PC. Talk to him in English or Urdu. He answers, looks things up, and uses the mouse and keyboard for you.</p>
+      <a class="get" href="https://github.com/Alam8010/kuluchi/releases/latest/download/Kuluchi-Setup.exe">Download for Windows</a>
+      <p class="facts">Free. For Windows 10 and 11, 64-bit.</p>
+    </div>
+    <button class="bird" id="bird" aria-pressed="false" aria-label="Wake Kuluchi, or send him to sleep">
+      <img class="asleep" src="asleep.webp" alt="" width="720" height="720">
+      <img class="awake" src="awake.webp" alt="" width="720" height="720">
+    </button>
+  </div>
+</header>
+
+<main>
+  <section class="say">
+    <h2>Things to say to him</h2>
+    <ul>
+      <li>What’s on my screen?</li>
+      <li>Open wikipedia.org, search for Lahore, and tell me how old the city is.</li>
+      <li lang="ur-Latn">Chrome kholo, aur awaaz thori kam kar do.</li>
+      <li>Remind me in twenty minutes to call home.</li>
+      <li>Find the PDF I was reading last week.</li>
+      <li>Stay awake for ten minutes.</li>
+    </ul>
+    <p>He turns yellow and stands up when you call him. Say “stop” and he stops, in the middle of a word or a click. Before he sends, buys, deletes or installs anything, he asks, and waits for your spoken yes. He never types passwords or card numbers.</p>
+  </section>
+
+  <section class="models" id="models">
+    <div>
+      <h2>You choose what he thinks with</h2>
+      <p>Kuluchi is free. The model behind him can be free too, or one that you already pay for.</p>
+      <div class="scroll"><table>
+        <thead><tr><th scope="col">Model</th><th scope="col">What you need</th><th scope="col">Cost</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">On your PC: Gemma, Qwen</th><td>A download of 0.8 to 4.6 GB</td><td>Free, and works without internet. For chatting and simple tasks</td></tr>
+          <tr><th scope="row">Gemini</th><td>A key from Google</td><td>Free within daily limits</td></tr>
+          <tr><th scope="row">OpenRouter</th><td>A sign-in</td><td>Some models free, 50 questions a day</td></tr>
+          <tr><th scope="row">GPT</th><td>Your ChatGPT account</td><td>Part of ChatGPT Plus and Pro</td></tr>
+          <tr><th scope="row">DeepSeek</th><td>A key from DeepSeek</td><td>You pay DeepSeek for what you use</td></tr>
+          <tr><th scope="row">Claude</th><td>A key for Claude’s API</td><td>You pay Anthropic for what you use</td></tr>
+        </tbody>
+      </table></div>
+    </div>
+    <img class="shot" src="models.webp" alt="Kuluchi’s window with a search through all models. Each one shows whether it is ready, needs a key or can be downloaded." width="599" height="1034" loading="lazy">
+  </section>
+
+  <section class="install" id="install">
+    <h2>Installing him</h2>
+    <ol>
+      <li><strong>Download and open Kuluchi-Setup.exe.</strong> Windows may say “Windows protected your PC”, because the installer has no paid certificate yet. Press <em>More info</em>, then <em>Run anyway</em>.</li>
+      <li><strong>Start Kuluchi from the Start menu.</strong> The first time, he downloads his ears and his voice. That is 1.7 GB, and you can watch how far it is.</li>
+      <li><strong>Choose a model.</strong> His window shows all of them and what each one needs. Then call him.</li>
+    </ol>
+    <p>He needs a microphone, about 3 GB of room on the disk, and a PC with 8 GB of memory. You can remove him in Windows Settings, under Apps.</p>
+  </section>
+
+  <section class="private">
+    <h2>Your voice stays on your PC</h2>
+    <p>Listening, understanding and speaking all happen on your computer, and recordings are never saved. With an online model, the text of what you say goes to the company behind that model. With a model on your PC, nothing leaves it. This website sets no cookies and counts no visitors. <a href="privacy.html">Read the whole privacy page</a>.</p>
+    <a class="get" href="https://github.com/Alam8010/kuluchi/releases/latest/download/Kuluchi-Setup.exe">Download for Windows</a>
+  </section>
+</main>
+
+<footer>
+  <p>Kuluchi is open source: <a href="https://github.com/Alam8010/kuluchi">see the code</a>. He is an independent project, not made or approved by Anthropic, OpenAI, Google, DeepSeek or OpenRouter.</p>
+</footer>
+<script src="wake.js"></script>
+</body>
+</html>

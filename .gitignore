@@ -7,3 +7,4 @@ __pycache__/
 
 # Only for choosing his Urdu voice
 Urdu voices.html
+installer/build/

@@ -141,7 +141,7 @@ def test_only_web_addresses_go_to_the_browser(mine, address):
 
 def test_every_tool_is_described(mine):
     tools = tools_for(mine)
-    assert len(tools) == 29
+    assert len(tools) == 30
     for tool in tools:
         assert tool.description
         assert tool.input_schema["type"] == "object"

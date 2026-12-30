@@ -180,7 +180,7 @@ def _get(file: File, target: Path, arrived: Callable[[int], None], cancelled: th
     if fingerprint.hexdigest() != file.fingerprint:
         if have >= file.size:  # complete but wrong: going on would never make it right
             unfinished.unlink()
-        raise LibraryProblem("The download didn't arrive in one piece. Press Download to try again.")
+        raise LibraryProblem("The download didn't arrive in one piece. Please try it again.")
     unfinished.replace(target)
 
 

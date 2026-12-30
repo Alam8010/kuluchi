@@ -1,0 +1,60 @@
+:root { --night: #16294a; --day: #aedcf7; --ink: #2b2226; --cream: #fff9e6; --comb: #c93a26; --line: #ead9a4; }
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--cream); color: var(--ink); font: 400 1.0625rem/1.6 ui-rounded, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+h1, h2 { font-family: ui-rounded, "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; font-weight: 800; letter-spacing: -.025em; text-wrap: balance; margin: 0; }
+h2 { font-size: clamp(1.7rem, 3.4vw, 2.5rem); line-height: 1.12; }
+p { margin: 0; text-wrap: pretty; }
+a { color: inherit; text-underline-offset: .2em; }
+:focus-visible { outline: 3px solid var(--comb); outline-offset: 4px; border-radius: 6px; }
+
+.hero { background: var(--night); color: #dfe9fb; transition: background .9s, color .9s; overflow: hidden; }
+.hero.up { background: var(--day); color: var(--ink); }
+nav, .stage, section, footer { max-width: 1120px; margin: 0 auto; padding-inline: clamp(1.25rem, 4vw, 2.5rem); }
+nav { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; padding-block: 1.25rem; }
+nav a { text-decoration: none; margin-left: 1.1rem; }
+nav a:hover { text-decoration: underline; }
+nav .name { font-weight: 800; font-size: 1.25rem; margin: 0; }
+.stage { display: grid; grid-template-columns: 1.05fr 1fr; align-items: center; gap: 1rem; padding-bottom: 1rem; }
+h1 { font-size: clamp(2.7rem, 7vw, 5.2rem); line-height: .98; }
+.lead { font-size: 1.2rem; max-width: 31em; margin: 1.4rem 0 1.8rem; }
+.facts { margin-top: .9rem; font-size: .95rem; }
+.get { display: inline-block; background: var(--ink); color: #fff; font-weight: 700; font-size: 1.1rem; padding: .85rem 1.6rem; border-radius: 14px; text-decoration: none; transition: background .2s, color .9s; }
+.get:hover { background: var(--comb); }
+.hero:not(.up) .get { background: #fff; color: var(--ink); }
+.bird { position: relative; aspect-ratio: 1; width: 100%; max-width: 520px; justify-self: center; background: none; border: 0; padding: 0; cursor: pointer; }
+.bird img { position: absolute; inset: 0; width: 100%; height: 100%; transition: opacity .5s, transform .7s cubic-bezier(.3, 1.5, .5, 1); transform-origin: 50% 82%; }
+.awake { opacity: 0; transform: scaleY(.72); }
+.up .awake { opacity: 1; transform: none; }
+.up .asleep { opacity: 0; transform: scaleY(1.2); }
+
+section { padding-block: clamp(3.2rem, 8vw, 6rem); }
+.say ul { list-style: none; margin: 1.8rem 0 2.2rem; padding: 0; columns: 2; column-gap: 3rem; }
+.say li { break-inside: avoid; font-size: clamp(1.15rem, 2vw, 1.4rem); line-height: 1.35; font-weight: 600; padding: .8rem 0; border-bottom: 1px solid var(--line); }
+.say li::before { content: "“"; } .say li::after { content: "”"; }
+.say p, .install > p, .private p { max-width: 42em; }
+.models { display: grid; grid-template-columns: 1.5fr 1fr; gap: clamp(2rem, 5vw, 4.5rem); align-items: center; }
+.models p { margin: 1rem 0 1.6rem; max-width: 34em; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: .98rem; line-height: 1.4; }
+th, td { text-align: left; vertical-align: top; padding: .75rem 1rem .75rem 0; border-bottom: 1px solid var(--line); }
+thead th { font-weight: 600; font-size: .9rem; }
+.shot { width: 100%; max-width: 340px; height: auto; justify-self: center; border-radius: 12px; }
+.install ol { margin: 1.8rem 0; padding-left: 1.4em; max-width: 44em; }
+.install li { padding: .5rem 0 .5rem .4rem; }
+.install li::marker { font-weight: 800; color: var(--comb); }
+.private p { margin: 1.1rem 0 1.8rem; }
+footer { padding-block: 1.8rem 2.5rem; border-top: 1px solid var(--line); font-size: .95rem; }
+.text { max-width: 760px; }
+.text h1 { font-size: clamp(2.2rem, 5vw, 3.2rem); margin-bottom: 1.2rem; }
+.text h2 { font-size: 1.35rem; margin: 2.2rem 0 .5rem; letter-spacing: -.01em; }
+.text p + p, .text ul { margin-top: .8rem; }
+.text li { margin: .35rem 0; }
+
+@media (max-width: 800px) {
+  .stage, .models { grid-template-columns: 1fr; }
+  .bird { max-width: 340px; }
+  .say ul { columns: 1; }
+}
+@media (max-width: 420px) { nav a { margin-left: .7rem; } nav { font-size: .95rem; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } html { scroll-behavior: auto; } }

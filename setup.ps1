@@ -1,4 +1,5 @@
-# Gets everything Kuluchi needs: Python, his libraries and the speech models (about 1.7 GB).
+# Gets everything Kuluchi needs: Python, his libraries and the speech files (about 1.7 GB),
+# and puts him on the desktop and into the Start menu.
 # "Start Kuluchi.bat" runs this by itself when something is missing. Running it again does no harm.
 
 $ErrorActionPreference = 'Stop'
@@ -40,6 +41,8 @@ try {
     Set-Location $PSScriptRoot
     & $python -m kuluchi --check
     Assert-Worked "The last step"
+    & $python -m kuluchi.shortcut
+    Assert-Worked "Putting him on the desktop"
     Write-Host "Kuluchi is ready."
 }
 catch {

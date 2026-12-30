@@ -13,28 +13,28 @@ urdu = true
 # His character. Describe him the way you would describe a person.
 personality = "warm, sharp and quietly witty, like a trusted butler who has become a friend"
 
-# What he thinks with. The easy way to change these three is the Models button in his window.
-# brain is "claude", "gpt", or a model on this PC such as "local:gemma-4-e2b". Empty means that nothing has been chosen yet.
+# What he thinks with. The easy way to change these is the yellow box at the top of his window.
+# brain is "claude", "gpt", "gemini", "deepseek", "openrouter", or a model on this PC such as "local:gemma-4-e2b". Empty means that nothing has been chosen yet.
 brain = ""
 # With Claude: "sonnet" is quick and clever. "haiku" is a little plainer, but uses much less of your Claude plan.
 everyday_model = "sonnet"
-# With GPT: which one of the models that your ChatGPT account offers.
+# The same for the others: which one of their models it should be.
 gpt_model = ""
+gemini_model = ""
+deepseek_model = ""
+openrouter_model = ""
 
 # With Claude: the model he turns to for hard questions.
 expert_model = "opus"
 
-# How easily "Hey Jarvis" wakes him, from 0.1 to 0.9.
-# Raise it if he doesn't hear you; lower it if he wakes up when nobody called him.
-wake_sensitivity = 0.5
-
-# How many seconds he keeps listening after an answer, so you can go on without saying "Hey Jarvis".
+# How many seconds he keeps listening after an answer, so you can go on without saying his name.
+# To keep him awake for longer, tell him: "Stay awake for ten minutes."
 follow_up_seconds = 10
 
 # How many seconds he waits when you stop in the middle of a sentence.
 patience_seconds = 2
 
-# true: just start talking and he stops. false: only "Hey Jarvis" or a click on the chicken stops him.
+# true: just start talking and he stops. false: only "Hey Kuluchi", "Hey Chicken" or a click on the chicken stops him.
 let_me_interrupt = true
 
 # Part of the name of a microphone or speaker, such as "headset". Empty means the one Windows uses.

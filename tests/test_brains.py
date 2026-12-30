@@ -1159,3 +1159,38 @@ def test_every_model_with_its_status(page, with_engine):
     assert page.everything("pretend")[0].status == "Downloaded" and page.in_use == "Claude Haiku"
     # and one that needs a key first
     assert not page.pick(listed["DeepSeek Flash"]) and len(page.events) == 1
+
+
+def test_claudes_program_is_downloaded_for_the_installed_version(web, monkeypatch, tmp_path):
+    from kuluchi import signin
+
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as archive:
+        archive.writestr("claude_agent_sdk/_bundled/claude.exe", b"the program" * 1000)
+        archive.writestr("claude_agent_sdk/other.py", b"")
+    data = packed.getvalue()
+    web.answers["/package"] = lambda _: (200, data)
+    monkeypatch.setattr(signin, "PACKAGE", library.File(f"{web.url}/package", len(data), hashlib.sha256(data).hexdigest()))
+    monkeypatch.setattr(signin, "DOWNLOADED", tmp_path / "program" / "claude.exe")
+    heard = []
+    for _ in range(2):  # the second time there is nothing to do
+        signin.get_program(heard.append, threading.Event())
+    assert signin.DOWNLOADED.read_bytes() == b"the program" * 1000 and heard[-1] == 1
+    assert [file.name for file in signin.DOWNLOADED.parent.iterdir()] == ["claude.exe"]
+
+
+def test_claude_in_the_installed_version_uses_only_the_key(monkeypatch, tmp_path):
+    from kuluchi import claude, signin
+
+    key = providers.Key("claude", tmp_path)
+    monkeypatch.setattr(signin, "KEY", key)
+    for owner in (claude, signin):
+        monkeypatch.setattr(owner, "INSTALLED", True)
+    mind = claude.Claude(Settings(), PC(data=tmp_path), deque())
+    with pytest.raises(BrainProblem):  # no key yet
+        asyncio.run(mind._connect())
+    key.put("sk-ant-pretend")
+    options = mind._options()
+    assert options.env["ANTHROPIC_API_KEY"] == "sk-ant-pretend" and options.cli_path == signin.DOWNLOADED
+    monkeypatch.setattr(claude, "INSTALLED", False)
+    assert "ANTHROPIC_API_KEY" not in mind._options().env

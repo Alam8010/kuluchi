@@ -11,6 +11,7 @@ if not exist "%PROGRAMS%\pythonw.exe" (
 if not exist "%HOME_OF_KULUCHI%\ready" (
     echo Checking that everything is there...
     "%PROGRAMS%\python.exe" -m kuluchi --check || goto problem
+    "%PROGRAMS%\python.exe" -m kuluchi.shortcut
 )
 start "" "%PROGRAMS%\pythonw.exe" -m kuluchi
 exit /b

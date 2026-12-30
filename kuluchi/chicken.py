@@ -158,6 +158,19 @@ class Chicken:
             pen.text((x / 100 * self._size, (48 - 32 * age) / 100 * self._size), "z", font=self._font[part], fill=colour, anchor="mm")
 
 
+def logo(size: int) -> Image.Image:
+    """Kuluchi on a dark tile with round corners: the picture of the program."""
+    big = max(256, size * 2)
+    bird = Chicken((22, 32, 48)).draw(Pose(YELLOW, stands=1, eyes=1), 0, big)
+    edge = big * 0.8  # closer up than in the window
+    bird = bird.resize((big, big), Image.Resampling.LANCZOS, (big * 0.1, big * 0.13, big * 0.1 + edge, big * 0.13 + edge))
+    corners = Image.new("L", (big, big), 0)
+    ImageDraw.Draw(corners).rounded_rectangle((0, 0, big - 1, big - 1), radius=big * 0.22, fill=255)
+    tile = bird.convert("RGBA")
+    tile.putalpha(corners)
+    return tile.resize((size, size), Image.Resampling.LANCZOS)
+
+
 class _Pen:
     """Draws in hundredths of the picture, leaning over with the body."""
 

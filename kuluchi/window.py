@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 from PIL import Image, ImageTk
 
 from . import config
-from .chicken import GREY, YELLOW, Chicken, Pose, between, mix
+from .chicken import GREY, YELLOW, Chicken, Pose, between, logo, mix
 from .events import Muted, NewVoice, Tapped
 from .looks import BACKGROUND, BUTTON, BUTTON_HOVER, DIM, EDGE, EDGE_HOVER, MAIN, TEXT, pill
 from .models_page import ModelsPage
@@ -120,8 +120,8 @@ class Window:
         self._state, self._problem, self._resting = "starting", "", False
         self._vigil, self._progress, self._try_again = "", None, None
         self._sentence = self._caption = ""  # what Kuluchi is saying, and what is shown of it
-        self._icon = ImageTk.PhotoImage(self._chicken.draw(Pose(YELLOW, stands=1, eyes=1), 0, 64))
-        root.iconphoto(True, self._icon)
+        self._icons = [ImageTk.PhotoImage(logo(size)) for size in (256, 48, 32, 16)]
+        root.iconphoto(True, *self._icons)
 
         self._side, self._width, self._words_at = 0, float(self.WIDTH), 0.0  # the picture's side is in pixels
         self._bird = canvas.create_image(0, 0, anchor="n", tags="bird")

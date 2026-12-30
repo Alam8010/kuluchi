@@ -3,6 +3,8 @@
 import os
 import sys
 
+__version__ = "1.0.0"
+
 # A fresh Windows doesn't include Microsoft's C++ runtime, which the speech
 # models need. Setup installs a copy inside Kuluchi's own environment; this tells
 # Windows to look there. It has to happen before any speech library is loaded.
