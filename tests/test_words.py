@@ -3,9 +3,10 @@
 import pytest
 
 from kuluchi import words
+from kuluchi.vigil import Vigil
 
 
-@pytest.mark.parametrize("text", ["Stop.", "Okay, stop!", "Jarvis stopped.", "Jarvis, stop talking please.", "Kuluchi, stop!", "Wait, wait.", "Never mind.", "That's enough."])
+@pytest.mark.parametrize("text", ["Stop.", "Okay, stop!", "Hey Kuluchi, stop!", "Colucci, stop talking please.", "Hey chicken, stop.", "Wait, wait.", "Never mind.", "That's enough."])
 def test_stop(text):
     assert words.is_stop(text)
 
@@ -25,7 +26,7 @@ def test_not_acknowledgement(text):
     assert not words.is_acknowledgement(text)
 
 
-@pytest.mark.parametrize("text", ["Yes.", "Yes, please.", "Yeah, go ahead.", "Um, sure.", "Okay, do it.", "Jarvis, yes!", "That's fine."])
+@pytest.mark.parametrize("text", ["Yes.", "Yes, please.", "Yeah, go ahead.", "Um, sure.", "Okay, do it.", "Kuluchi, yes!", "That's fine."])
 def test_yes(text):
     assert words.is_yes(text)
 
@@ -77,12 +78,17 @@ def test_not_a_follow_up(text):
 @pytest.mark.parametrize(
     ("text", "rest", "found"),
     [
-        ("Hey Jarvis, what time is it?", "what time is it?", True),
-        ("Hey, Jervis. Open Chrome.", "Open Chrome.", True),
-        ("Hey Javis what's up", "what's up", True),
-        ("see you tomorrow. Hey Jarvis, play some music.", "play some music.", True),
-        ("Hey Jarvis.", "", True),
-        ("Hey Travis, how are you?", "Hey Travis, how are you?", False),
+        ("Hey Kuluchi, what time is it?", "what time is it?", True),
+        ("Hey, Colucci. Open Chrome.", "Open Chrome.", True),
+        ("Heikaluchi, what's up", "what's up", True),
+        ("Eggluchi.", "", True),
+        ("Hey Kulu Chi, what's up", "what's up", True),
+        ("Hey chicken, open Chrome.", "open Chrome.", True),
+        ("Okay, chicken. Good morning.", "Good morning.", True),
+        ("How long does chicken take?", "How long does chicken take?", False),
+        ("see you tomorrow. Hey Kuluchi, play some music.", "play some music.", True),
+        ("Hey Kuluchi.", "", True),
+        ("Hey Lucy, how are you?", "Hey Lucy, how are you?", False),
         ("The service is slow today.", "The service is slow today.", False),
     ],
 )
@@ -91,9 +97,9 @@ def test_name_when_woken(text, rest, found):
 
 
 def test_name_in_conversation_stays_unless_it_is_a_greeting():
-    assert words.without_name("Thanks, Jarvis.", already_talking=True) == ("Thanks, Jarvis.", True)
-    assert words.without_name("What time is it, Jarvis?", already_talking=True) == ("What time is it, Jarvis?", True)
-    assert words.without_name("Hey Jarvis, and tomorrow?", already_talking=True) == ("and tomorrow?", True)
+    assert words.without_name("Thanks, Kuluchi.", already_talking=True) == ("Thanks, Kuluchi.", True)
+    assert words.without_name("What time is it, Kuluchi?", already_talking=True) == ("What time is it, Kuluchi?", True)
+    assert words.without_name("Hey Kuluchi, and tomorrow?", already_talking=True) == ("and tomorrow?", True)
 
 
 def test_echo():
@@ -180,3 +186,76 @@ def test_nothing_is_lost(size, room):
 )
 def test_speakable(text, spoken):
     assert words.speakable(text) == spoken
+
+
+# ---- being called, sleeping and staying awake ----
+
+
+@pytest.mark.parametrize("text", ["Hey Kuluchi.", "Hey, Coluchie, are you there?", "Koluchi!", "A chicken.".replace("A", "Hey"), "Hi chicken, hello", "ہے کلوچی", "ہے چکن موسم کیسا ہے"])
+def test_he_is_called(text):
+    assert words.calls_him(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "The chicken is ready.", "Chicken for dinner?", "Hey Lucy.", "Hey, check the kitchen.", "I told her about Kuluchi and the others yesterday, Kuluchi",
+     "Hey, cool.", "Hey Coach.", "Hey, Gucci is expensive.", "کل چکن پکانا ہے"],
+)  # fmt: skip
+def test_he_is_not_called(text):
+    assert not words.calls_him(text)
+
+
+def test_only_a_hey_so_far():
+    assert words.only_hey("Hey,") and not words.only_hey("Hey Kuluchi") and not words.only_hey("")
+
+
+@pytest.mark.parametrize("text", ["Go to sleep.", "Okay, go to sleep now.", "Good night, Kuluchi!", "Kuluchi, sleep.", "Bye bye.", "You can sleep now.", "سو جاؤ", "کلوچی، اب سو جاؤ۔", "خدا حافظ"])
+def test_bedtime(text):
+    assert words.is_bedtime(text)
+
+
+@pytest.mark.parametrize("text", ["Put the PC to sleep.", "Don't go to sleep.", "How did you sleep?", "Say good night to Sara.", "I'm going to sleep", "کمپیوٹر کو سلا دو", "سونا مت"])
+def test_not_bedtime(text):
+    assert not words.is_bedtime(text)
+
+
+@pytest.mark.parametrize(
+    ("text", "minutes"),
+    [
+        ("Stay awake for two minutes.", 2),
+        ("Kuluchi, keep awake for 2 minutes", 2),
+        ("Can you stay awake for half an hour?", 30),
+        ("Please stay awake for an hour and a half.", 90),
+        ("Don't go to sleep for the next twenty five minutes.", 25),
+        ("Keep listening for 45 seconds.", 0.75),
+        ("Stay awake for one hour and ten minutes", 70),
+        ("Stay awake for a couple of minutes.", 2),
+        ("Stay awake until I tell you to sleep.", words.FOREVER),
+        ("Don't fall asleep.", words.FOREVER),
+        ("دو منٹ تک جاگتے رہو۔", 2),
+        ("آدھے گھنٹے تک جاگتے رہنا", 30),
+        ("سونا مت۔", words.FOREVER),
+    ],
+)
+def test_stay_awake(text, minutes):
+    assert words.stay_awake(text) == pytest.approx(minutes)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Keep the PC awake for two hours.", "How do I stay awake for two hours?", "I couldn't sleep.", "What time is it?", "Why don't you sleep?",
+     "Coffee helps me stay awake.", "Set a timer for two minutes.", "مجھے نیند نہیں آ رہی"],
+)  # fmt: skip
+def test_not_about_staying_awake(text):
+    assert words.stay_awake(text) is None
+
+
+def test_the_vigil():
+    vigil = Vigil()
+    assert not vigil.is_on and vigil.shown == ""
+    vigil.keep(2)
+    assert vigil.is_on and vigil.shown.startswith("awake until ") and vigil.shown.endswith("M")
+    vigil.keep(float("inf"))
+    assert vigil.is_on and "go to sleep" in vigil.shown
+    vigil.end()
+    assert not vigil.is_on

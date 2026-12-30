@@ -10,10 +10,6 @@ How it works: https://developers.openai.com/siwc/token-sharing-open-source
 
 from __future__ import annotations
 
-import base64
-import hashlib
-import html
-import json
 import logging
 import secrets
 import threading
@@ -21,16 +17,16 @@ import time
 import uuid
 import webbrowser
 from collections.abc import Callable
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import urlencode
 
 import httpx2
 import jwt
-import win32crypt
 
+from . import kept
 from .config import HOME
+from .door import Door, Elsewhere, SignInProblem, proof_of
 
 log = logging.getLogger("kuluchi.gpt")
 
@@ -46,8 +42,10 @@ OVER = {
 }  # fmt: skip
 
 
-class SignInProblem(Exception):
-    """Something the person should read; it is shown next to GPT."""
+REFUSED = (
+    "You signed in, but then OpenAI refused to connect me to your account. OpenAI's own guide names only ChatGPT Plus and Pro "
+    "for this, so a free account may not be enough. Gemini and OpenRouter have free models."
+)
 
 
 class SignedOut(Exception):
@@ -55,10 +53,10 @@ class SignedOut(Exception):
 
 
 class Account:
-    def __init__(self, kept: Path = KEPT, issuer: str = ISSUER, api: str = API) -> None:
-        self._kept, self._issuer, self.api = kept, issuer, api
+    def __init__(self, kept_in: Path = KEPT, issuer: str = ISSUER, api: str = API) -> None:
+        self._kept, self._issuer, self.api = kept_in, issuer, api
         self._lock = threading.RLock()  # the long token changes with every renewal, so there must never be two at a time
-        self._data: dict[str, Any] = self._load()
+        self._data: dict[str, Any] = kept.load(kept_in)
 
     # ---- what is known ----
 
@@ -80,60 +78,54 @@ class Account:
             self._data["noticed"] = True
             self._save()
 
-    def _load(self) -> dict[str, Any]:
-        try:
-            return json.loads(win32crypt.CryptUnprotectData(self._kept.read_bytes(), None, None, None, 0)[1])
-        except FileNotFoundError:
-            return {}
-        except Exception:  # damaged, or from another PC or user
-            log.warning("the kept ChatGPT sign-in can't be read; a new one is needed")
-            return {}
-
     def _save(self) -> None:
-        secret = win32crypt.CryptProtectData(json.dumps(self._data).encode(), "Kuluchi", None, None, None, 0)
-        self._kept.parent.mkdir(parents=True, exist_ok=True)
-        fresh = self._kept.with_suffix(".new")
-        fresh.write_bytes(secret)
-        fresh.replace(self._kept)
+        kept.save(self._kept, self._data)
 
     # ---- signing in ----
 
     def sign_in(self, cancelled: threading.Event, open_page: Callable[[str], object] = webbrowser.open, wait: float = 600) -> None:
-        """Opens OpenAI's page, and waits until they are done there."""
+        """Opens OpenAI's page, and waits until they are done there.
+
+        If OpenAI refuses what its own page has just handed out, the browser goes there once more by itself.
+        """
         with self._lock:
             self._data.setdefault("host_id", f"urn:uuid:{uuid.uuid4()}")
             self._save()
-        known = self._data.get("client_id", "")
-        state, nonce, verifier = (secrets.token_urlsafe(48) for _ in range(3))
-        with _Reply() as reply:
-            back = f"http://127.0.0.1:{reply.port}/auth/callback"
-            asks = {
-                "client_id": known or "dynamic_agent_client", "ext_agent_host_id": self._data["host_id"], "response_type": "code",
-                "redirect_uri": back, "scope": SCOPES, "resource": API, "state": state, "nonce": nonce,
-                "code_challenge": _short(hashlib.sha256(verifier.encode()).digest()), "code_challenge_method": "S256",
-            }  # fmt: skip
-            if not known:
-                asks["agent_name_hint"] = "Kuluchi"
-            if self._data.get("declined"):
-                asks["prompt"] = "consent"
-            open_page(f"{self._issuer}/api/accounts/authorize?{urlencode(asks)}")
-            answer = reply.wait_for(state, cancelled, wait)
-            if answer is None:
-                return
-        client = answer.get("client_id") or known
-        if answer.get("error") == "access_denied":
+        with Door("/auth/callback") as door:
+            page = _Page(self, door)
+
+            def finish(answer: dict[str, str]) -> None:
+                try:
+                    self._finish(answer, page)
+                except _TokensRefused:
+                    if page.number == 2:
+                        raise SignInProblem(REFUSED) from None
+                    raise Elsewhere(page.new()) from None
+
+            open_page(page.new())
+            door.wait_for(finish, cancelled, wait)
+
+    def _finish(self, answer: dict[str, str], page: _Page) -> None:
+        client = answer.get("client_id") or page.client
+        if answer.get("error") == "access_denied" or "error" in answer and "state" not in answer:
             raise SignInProblem("ChatGPT wasn't connected, because the page was declined.")
-        if answer.get("error") or not answer.get("code") or not client:
-            log.warning("signing in to ChatGPT failed: %s", answer.get("error", "no code"))
+        if answer.get("error") or not answer.get("code") or not client or page.client not in ("", client):
+            log.warning("signing in to ChatGPT failed: %s, %s", answer.get("error", "no code"), answer.get("error_description", "")[:200])
             raise SignInProblem("ChatGPT didn't accept the sign-in. Please try again.")
-        got = self._ask_for_tokens({
-            "grant_type": "authorization_code", "code": answer["code"], "redirect_uri": back, "client_id": client,
-            "code_verifier": verifier, "resource": API,
-        })  # fmt: skip
-        who = self._check(got.get("id_token", ""), client, nonce)
+        with self._lock:  # OpenAI wants the next try to use the same identity, even if this one fails
+            self._data["client_id"] = client
+            self._save()
+        try:
+            got = self._ask_for_tokens({
+                "grant_type": "authorization_code", "code": answer["code"], "redirect_uri": page.back, "client_id": client,
+                "code_verifier": page.verifier, "resource": API,
+            })  # fmt: skip
+        except SignedOut:
+            raise _TokensRefused from None
+        who = self._check(got.get("id_token", ""), client, page.nonce)
         allowed = PLAN in got.get("scope", "").split()
         with self._lock:
-            self._data["client_id"], self._data["declined"] = client, not allowed
+            self._data["declined"] = not allowed
             if allowed:
                 self._data["email"] = who.get("email", "")
                 self._keep(got)
@@ -175,7 +167,8 @@ class Account:
             return got
         problem = got.get("error") if isinstance(got, dict) else None
         code = problem.get("code") if isinstance(problem, dict) else problem
-        log.warning("no tokens from ChatGPT: %s %s", reply.status_code, code)
+        why = problem.get("message") if isinstance(problem, dict) else got.get("error_description") if isinstance(got, dict) else ""
+        log.warning("no tokens from ChatGPT: %s %s, %s", reply.status_code, code, str(why or "no reason given")[:200])
         if code in OVER:
             raise SignedOut
         raise SignInProblem("ChatGPT didn't accept the sign-in. Please try again.")
@@ -233,61 +226,31 @@ class Account:
         self._save()
 
 
-def _short(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+class _TokensRefused(Exception):
+    """They signed in and agreed, but OpenAI didn't hand out what it had promised."""
 
 
-class _Reply:
-    """Waits on this PC for the browser to come back from OpenAI's page."""
+class _Page:
+    """OpenAI's sign-in page, with everything that has to be new for each visit."""
 
-    PAGE = (
-        "<!doctype html><meta charset=utf-8><title>Kuluchi</title><body style='background:#0b0f16;color:#e9eff8;"
-        "font:20px Segoe UI,sans-serif;text-align:center;padding-top:20vh'><p style='font-size:60px'>&#128036;</p><p>{}</p>"
-    )
+    def __init__(self, account: Account, door: Door) -> None:
+        self._account, self._door = account, door
+        self.back = f"http://127.0.0.1:{door.port}/auth/callback"
+        self.number = 0
+        self.client = self.nonce = self.verifier = ""
 
-    def __enter__(self) -> _Reply:
-        got: list[dict[str, str]] = []
-
-        class Door(BaseHTTPRequestHandler):
-            timeout = 10
-
-            def do_GET(self) -> None:
-                address = urlsplit(self.path)
-                ours = address.path == "/auth/callback"
-                if ours:
-                    got.append({name: values[0] for name, values in parse_qs(address.query).items()})
-                text = "You can close this page and go back to Kuluchi." if ours else "Nothing here."
-                page = _Reply.PAGE.format(html.escape(text)).encode()
-                self.send_response(200 if ours else 404)
-                for name, value in (
-                    ("Content-Type", "text/html; charset=utf-8"), ("Content-Length", str(len(page))),
-                    ("Cache-Control", "no-store"), ("Referrer-Policy", "no-referrer"),
-                ):  # fmt: skip
-                    self.send_header(name, value)
-                self.end_headers()
-                self.wfile.write(page)
-
-            def log_message(self, *_: object) -> None:
-                """The address holds the code for signing in, so it must not be written down anywhere."""
-
-        self._got = got
-        self._server = HTTPServer(("127.0.0.1", 0), Door)
-        self._server.timeout = 0.3
-        self.port = self._server.server_address[1]
-        return self
-
-    def __exit__(self, *_: object) -> None:
-        self._server.server_close()
-
-    def wait_for(self, state: str, cancelled: threading.Event, seconds: float) -> dict[str, str] | None:
-        """What the page answered, or None if they cancelled. Answers that don't belong to this sign-in are ignored."""
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
-            if cancelled.is_set():
-                return None
-            self._server.handle_request()
-            while self._got:
-                answer = self._got.pop(0)
-                if secrets.compare_digest(answer.get("state", "").encode(), state.encode()):
-                    return answer
-        raise SignInProblem("Nobody signed in for ten minutes. Press the button when you're ready.")
+    def new(self) -> str:
+        self.number += 1
+        known = self._account._data
+        self.client = known.get("client_id", "")
+        self._door.state, self.nonce, self.verifier = (secrets.token_urlsafe(48) for _ in range(3))
+        asks = {
+            "client_id": self.client or "dynamic_agent_client", "ext_agent_host_id": known["host_id"], "response_type": "code",
+            "redirect_uri": self.back, "scope": SCOPES, "resource": API, "state": self._door.state, "nonce": self.nonce,
+            "code_challenge": proof_of(self.verifier), "code_challenge_method": "S256",
+        }  # fmt: skip
+        if not self.client:
+            asks["agent_name_hint"] = "Kuluchi"
+        if known.get("declined"):
+            asks["prompt"] = "consent"
+        return f"{self._account._issuer}/api/accounts/authorize?{urlencode(asks)}"

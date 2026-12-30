@@ -1,4 +1,4 @@
-"""Kuluchi's mind. Which one that is can be chosen: Claude, GPT, or a model that runs on this PC.
+"""Kuluchi's mind. Which one that is can be chosen: Claude, GPT, Gemini and others, or a model that runs on this PC.
 
 The rest of Kuluchi talks to a `Brain` and doesn't have to know which one is in
 there. The last things that were said stay when it is changed, so a
@@ -13,7 +13,7 @@ import logging
 from collections import deque
 from collections.abc import AsyncIterator
 
-from . import phrases
+from . import phrases, providers
 from .config import Settings
 from .pc import PC
 from .talker import BrainProblem
@@ -41,6 +41,10 @@ class Brain:
             from .gpt import Gpt
 
             return Gpt(self._settings, self._pc, self._recent)
+        if choice in providers.ALL:
+            from .cloud import Cloud
+
+            return Cloud(self._settings, self._pc, self._recent, providers.ALL[choice])
         if choice.startswith(LOCAL):
             from . import library
             from .offline import Offline
@@ -78,7 +82,7 @@ class Brain:
             await self._mind.start()
 
     def wake(self) -> None:
-        """Somebody has just said "Hey Jarvis": use the time until they have finished talking to get ready."""
+        """Somebody has just said his name: use the time until they have finished talking to get ready."""
         if self._mind and (not self._waking or self._waking.done()):
             self._waking = asyncio.create_task(self._get_ready())
 

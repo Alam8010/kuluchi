@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Woke:
-    """ "Hey Jarvis" was heard; there may be more to come."""
+    """His name was heard; there may be more to come."""
 
 
 @dataclass(frozen=True)
@@ -26,7 +26,7 @@ class Nothing:
 class Heard:
     """Someone finished talking."""
 
-    text: str  # empty if they only said "Hey Jarvis"
+    text: str  # empty if they only said his name
     sure: bool = True  # False if the wake word may have been a false alarm
     stopped_at: float = 0.0  # when they stopped talking (time.monotonic)
     over_kuluchi: bool = False  # it began while he was talking himself

@@ -11,13 +11,12 @@ from collections.abc import Callable
 from tkinter import messagebox
 from typing import TYPE_CHECKING
 
+from .looks import BACKGROUND, BUTTON, CARD, DIM, EDGE, GOOD, MAIN, ON_MAIN, TEXT, Field, Press
+from .picker import ScrollBar
+
 if TYPE_CHECKING:
     from .choices import Card, Choices
 
-BACKGROUND, CARD, TEXT, DIM = "#0b0f16", "#131a25", "#e9eff8", "#8f9fb8"
-BUTTON, BUTTON_HOVER = "#232d3d", "#303d52"
-MAIN, MAIN_HOVER, ON_MAIN = "#ffd03a", "#ffde70", "#2c2226"  # the button that matters most is as yellow as he is
-GOOD = "#7ddc9a"
 WIDEST = 640
 
 
@@ -31,35 +30,39 @@ class ModelsPage:
         self.is_open = False
         self._shown: object = None  # what is on the page now; only a change makes it worth drawing again
         self._bars: dict[str, tuple[tk.Frame, tk.Label]] = {}
+        self._cards: dict[str, tk.Frame] = {}
+        self._typed: dict[str, tk.StringVar] = {}  # what they have typed into a card so far
 
         self._frame = tk.Frame(root, bg=BACKGROUND)
         head = tk.Frame(self._frame, bg=BACKGROUND)
         head.pack(fill="x", padx=px(14), pady=(px(12), px(4)))
-        self._press(head, "‹ Back", self.close).pack(side="left")
-        tk.Label(head, text="Models", bg=BACKGROUND, fg=TEXT, font=("Segoe UI Semibold", 14)).pack(side="left", padx=px(12))
+        Press(head, "←  Back", self.close, px, size=11).pack(side="left")
+        tk.Label(head, text="Models", bg=BACKGROUND, fg=TEXT, font=("Segoe UI Semibold", 15)).pack(side="left", padx=px(14))
         self._canvas = tk.Canvas(self._frame, bg=BACKGROUND, highlightthickness=0)
-        # A scroll bar of his own, because Windows' is white.
-        track = tk.Frame(self._frame, bg=BACKGROUND, width=px(8))
-        track.pack(side="right", fill="y", padx=px(3), pady=px(4))
-        self._thumb = tk.Frame(track, bg=BUTTON_HOVER, cursor="hand2")
-        self._thumb.bind("<B1-Motion>", lambda event: self._canvas.yview_moveto((event.y_root - track.winfo_rooty()) / max(1, track.winfo_height())))
-        self._canvas.configure(yscrollcommand=self._show_place)
+        ScrollBar(self._frame, self._canvas, px)
         self._canvas.pack(side="left", fill="both", expand=True)
         self._list = tk.Frame(self._canvas, bg=BACKGROUND)
         self._place = self._canvas.create_window(0, 0, window=self._list, anchor="nw")
         self._canvas.bind("<Configure>", lambda _: self._fit())
         self._list.bind("<Configure>", lambda _: self._canvas.configure(scrollregion=self._canvas.bbox("all")))
-        root.bind("<MouseWheel>", self._roll)
 
-    def open(self) -> None:
+    def open(self, at: str = "") -> None:
+        """`at` is the card that they want to see."""
         self.is_open = True
         self._frame.place(relwidth=1, relheight=1)
         self._frame.lift()
+        self._frame.focus_set()
         self.refresh()
+        self._root.update_idletasks()
+        card = self._cards.get(at)
+        self._canvas.yview_moveto(max(0, card.winfo_y() - self._px(8)) / max(1, self._list.winfo_height()) if card else 0)
 
     def close(self) -> None:
         self.is_open = False
         self._frame.place_forget()
+        self._typed.clear()
+        self._shown = None
+        self._root.focus_set()
 
     def refresh(self) -> None:
         if not self.is_open:
@@ -82,7 +85,8 @@ class ModelsPage:
         for widget in self._list.winfo_children():
             widget.destroy()
         self._bars.clear()
-        self._title("Online models", "With your own account. These are the cleverest, and need the internet.")
+        self._cards.clear()
+        self._title("Online models", "With your own account or key. These are the cleverest, and need the internet.")
         for card in online:
             self._card(card)
         self._title("Local models", "They run on this PC: free, private, and they work without internet. They are simpler and slower.")
@@ -120,25 +124,33 @@ class ModelsPage:
 
     def _card(self, card: Card) -> None:
         px = self._px
-        box = tk.Frame(self._list, bg=CARD, highlightthickness=px(1), highlightbackground=MAIN if card.in_use else CARD)
+        box = tk.Frame(self._list, bg=CARD, highlightthickness=px(2 if card.in_use else 1), highlightbackground=MAIN if card.in_use else "#26324a")
+        self._cards[card.id] = box
         box.pack(fill="x", padx=px(14), pady=px(5))
         top = tk.Frame(box, bg=CARD)
         top.pack(fill="x", padx=px(12), pady=(px(9), px(2)))
         tk.Label(top, text=card.name, bg=CARD, fg=TEXT, font=("Segoe UI Semibold", 12)).pack(side="left")
         if card.in_use:
-            tk.Label(top, text="In use", bg=CARD, fg=MAIN, font=("Segoe UI Semibold", 9)).pack(side="right")
+            tk.Label(top, text="In use", bg=MAIN, fg=ON_MAIN, font=("Segoe UI Semibold", 9), padx=px(9), pady=px(1)).pack(side="right")
         self._line(card.about, box)
         if card.note:
-            self._line(card.note, box, GOOD if card.note.startswith(("Signed in", "Works")) else TEXT)
+            self._line(card.note, box, GOOD if card.note.startswith(("Signed in", "Works", "Key added")) else TEXT)
         if card.progress is not None:
             self._bar(card, box)
         if card.models:
             self._model_choice(card, box)
         row = tk.Frame(box, bg=CARD)
-        row.pack(fill="x", padx=px(12), pady=(px(4), px(11)))
         for number, (action, text) in enumerate(card.buttons):
-            main = number == 0 and action in ("use", "sign in", "download")
-            self._press(row, text, lambda action=action: self._pressed(card, action), main).pack(side="left", padx=(0, px(7)))
+            if card.asks and number == 1:  # first comes the website, then the box for the key, then the button for keeping it
+                row.pack(fill="x", padx=px(12), pady=px(4))
+                typed = self._typed.setdefault(card.id, tk.StringVar(self._root))
+                field = Field(box, card.asks, px, typed, secret=True)
+                field.pack(fill="x", padx=px(12), pady=px(4))
+                field.entry.bind("<Return>", lambda _, action=action: self._pressed(card, action))
+                row = tk.Frame(box, bg=CARD)
+            main = number == 0 and action in ("use", "sign in", "download") or action == "add key"
+            Press(row, text, lambda action=action: self._pressed(card, action), px, main).pack(side="left", padx=(0, px(7)))
+        row.pack(fill="x", padx=px(12), pady=(px(4), px(11)))
 
     def _bar(self, card: Card, box: tk.Frame) -> None:
         row = tk.Frame(box, bg=CARD)
@@ -150,16 +162,20 @@ class ModelsPage:
         self._bars[card.id] = tk.Frame(back, bg=MAIN), percent
 
     def _model_choice(self, card: Card, box: tk.Frame) -> None:
-        """Which of Claude's or GPT's models it should be."""
+        """Which of their models it should be."""
         named = dict(card.models).get(card.model, card.model)
+        few = card.models if len(card.models) <= 14 else card.models[:9]  # OpenRouter has hundreds
+        if len(few) < len(card.models):
+            self._line("The list shows a few of them. All of them are in the search on the main screen.", box)
         label = tk.Label(
-            box, text=f"{named}  ▾", bg=BUTTON, fg=TEXT, font=("Segoe UI", 9), anchor="w", padx=self._px(10), pady=self._px(5), cursor="hand2"
+            box, text=f"{named}  ▾", bg=BUTTON, fg=TEXT, font=("Segoe UI", 10), anchor="w", padx=self._px(10), pady=self._px(5), cursor="hand2",
+            highlightthickness=1, highlightbackground=EDGE,
         )
         label.pack(anchor="w", padx=self._px(12), pady=self._px(4))
 
         def choose(event: tk.Event) -> None:
             menu, chosen = self._menu(), tk.StringVar(self._root, value=card.model)
-            for name, text in card.models:
+            for name, text in few:
                 menu.add_radiobutton(
                     label=text, value=name, variable=chosen, command=lambda name=name: self._choices.choose_model(card.id, name)
                 )
@@ -167,23 +183,13 @@ class ModelsPage:
 
         label.bind("<Button-1>", choose)
 
-    def _press(self, parent: tk.Widget, text: str, pressed: Callable[[], None], main: bool = False) -> tk.Label:
-        back, over, ink = (MAIN, MAIN_HOVER, ON_MAIN) if main else (BUTTON, BUTTON_HOVER, TEXT)
-        button = tk.Label(
-            parent, text=text, bg=back, fg=ink, font=("Segoe UI Semibold" if main else "Segoe UI", 9),
-            padx=self._px(11), pady=self._px(5), cursor="hand2",
-        )  # fmt: skip
-        button.bind("<Button-1>", lambda _: pressed())
-        button.bind("<Enter>", lambda _: button.configure(bg=over))
-        button.bind("<Leave>", lambda _: button.configure(bg=back))
-        return button
-
     def _pressed(self, card: Card, action: str) -> None:
         if action == "delete" and not messagebox.askyesno(
             "Kuluchi", f"Delete {card.name} from this PC?\n\nYou can download it again later.", parent=self._root
         ):
             return
-        self._choices.press(card.id, action)
+        typed = self._typed.pop(card.id, None) if action == "add key" else None
+        self._choices.press(card.id, action, typed.get() if typed else "")
 
     # ---- size and scrolling ----
 
@@ -192,13 +198,3 @@ class ModelsPage:
         width = min(room, self._px(WIDEST))  # on a full screen, lines right across would be hard to read
         self._canvas.itemconfigure(self._place, width=width)
         self._canvas.coords(self._place, (room - width) // 2, 0)
-
-    def _show_place(self, first: str, last: str) -> None:
-        if float(last) - float(first) >= 1:
-            self._thumb.place_forget()
-        else:
-            self._thumb.place(relwidth=1, rely=float(first), relheight=float(last) - float(first))
-
-    def _roll(self, event: tk.Event) -> None:
-        if self.is_open and self._list.winfo_height() > self._canvas.winfo_height():
-            self._canvas.yview_scroll(-round(event.delta / 60), "units")

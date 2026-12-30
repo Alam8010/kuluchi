@@ -1,9 +1,8 @@
 """The speech models, each behind one small class. All of them run on this PC.
 
-    WakeWord          did someone say "Hey Jarvis"?          every 80 ms, even while asleep
-    SpeechDetector    is someone talking right now?          every 32 ms
+    SpeechDetector    is someone talking right now?          every 32 ms, even while asleep
     TurnDetector      have they finished, or just paused?    at each pause
-    Transcriber       what did they say, if it was English?  at each pause
+    Transcriber       what did they say, if it was English?  at each pause, and to notice his name
     Voice             says Kuluchi's reply out loud, in English and Urdu
 
 Urdu is heard at the same time as English, by hearing_urdu.py.
@@ -38,42 +37,6 @@ def _options(threads: int) -> ort.SessionOptions:
 
 def _load(path: str, threads: int = 1) -> ort.InferenceSession:
     return ort.InferenceSession(MODELS / path, _options(threads), providers=["CPUExecutionProvider"])
-
-
-class WakeWord:
-    """openWakeWord's "Hey Jarvis" model, fed 80 ms (1,280 samples) at a time."""
-
-    CHUNK = 1280
-    _OVERLAP = 480  # earlier samples the spectrogram needs, so chunks join up exactly
-
-    def __init__(self) -> None:
-        self._spectrogram = _load("wake/melspectrogram.onnx")
-        self._embedding = _load("wake/embedding_model.onnx")
-        self._classifier = _load("wake/hey_jarvis.onnx")
-        self.reset()
-
-    def reset(self) -> None:
-        """Forgets recent audio, so one "Hey Jarvis" can't trigger twice."""
-        self._tail = np.zeros(self._OVERLAP, np.float32)
-        self._mels = np.ones((76, 32), np.float32)
-        self._features = np.zeros((16, 96), np.float32)
-        quiet = np.random.default_rng(0).normal(0, 1e-3, self.CHUNK).astype(np.float32)
-        for _ in range(16):  # fill the 1.3 s memory with ordinary room noise
-            self(quiet)
-
-    def __call__(self, chunk: np.ndarray) -> float:
-        """How sure it is, 0 to 1, that "Hey Jarvis" was just said."""
-        audio = np.concatenate([self._tail, chunk * 32767.0]).astype(np.float32)
-        self._tail = audio[-self._OVERLAP :]
-        mels = self._run(self._spectrogram, audio[None]).reshape(-1, 32) / 10 + 2
-        self._mels = np.concatenate([self._mels, mels])[-76:]
-        feature = self._run(self._embedding, self._mels[None, :, :, None]).reshape(1, 96)
-        self._features = np.concatenate([self._features, feature])[-16:]
-        return float(self._run(self._classifier, self._features[None]).reshape(-1)[0])
-
-    @staticmethod
-    def _run(model: ort.InferenceSession, value: np.ndarray) -> np.ndarray:
-        return model.run(None, {model.get_inputs()[0].name: value.astype(np.float32)})[0]
 
 
 class SpeechDetector:

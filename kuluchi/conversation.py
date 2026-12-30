@@ -1,7 +1,8 @@
 """Runs the conversation: when Kuluchi listens, thinks, talks, stops and sleeps.
 
-Asleep, he reacts only to "Hey Jarvis". After that a conversation is open: he
-answers, then keeps listening for a while, so you can just carry on talking.
+Asleep, he reacts only to "Hey Kuluchi" and "Hey Chicken". After that a conversation
+is open: he answers, then keeps listening for a while, so you can just carry on
+talking. If they ask him to stay awake, that while lasts as long as they said.
 If you speak while he is talking he pauses at once, and then either carries on
 (it was a cough, an "uh-huh" or his own echo) or stops and answers you.
 """
@@ -11,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import time
 from collections.abc import Callable, Coroutine
 from concurrent.futures import ThreadPoolExecutor
@@ -31,6 +33,7 @@ from .power import full_speed
 from .speech import Voice
 from .talker import BrainProblem
 from .urdu import in_urdu_letters
+from .vigil import Vigil
 
 log = logging.getLogger("kuluchi.conversation")
 
@@ -59,11 +62,13 @@ class Conversation:
         show: Callable[..., None],
         others: OtherSounds | None = None,
         brake: Brake | None = None,
+        vigil: Vigil | None = None,
     ) -> None:
         self._settings = settings
         self._audio, self._ears, self._voice, self._brain = audio, ears, voice, brain
         self._approval, self._reminders, self._show, self._others = approval, reminders, show, others
         self._brake = brake or Brake()  # for his hands: the mouse and the keyboard
+        self._vigil = vigil or Vigil()  # whether he was asked to stay awake
         self._loop = asyncio.get_running_loop()
         self._events: asyncio.Queue[object] = asyncio.Queue()
         self._voice_box = ThreadPoolExecutor(1, "voice")
@@ -72,10 +77,12 @@ class Conversation:
         self._they_are_talking = False
         self._sleep_at: float | None = None  # None while asleep, replying, or while they are talking
         self._open_until = 0.0  # the conversation stays open until then, unless something is said
+        self._music_at: float | None = None  # when music may be loud again, although he is still awake
         self._urdu = False  # the language of the last thing that was said to him
         self._note = ""  # something the brain should know with the next message
         self._got_out = ""  # what they had heard of a reply when it was stopped
         self._last_words = ""  # the reply that has just been said
+        self._may_sleep = False  # they said something that could mean: go to sleep
         self._stopped_talking_at = 0.0
         self._calm_replies = 0  # in a row, without being disturbed for nothing
         self._fell_asleep_at = time.monotonic()
@@ -106,10 +113,14 @@ class Conversation:
             self._quieten_others(False)
 
     async def _next_event(self) -> object:
-        left = None if self._sleep_at is None else max(0.0, self._sleep_at - time.monotonic())
+        times = [at for at in (self._sleep_at, self._music_at) if at is not None and math.isfinite(at)]
+        left = max(0.0, min(times) - time.monotonic()) if times else None
         try:
             return await asyncio.wait_for(self._events.get(), left)
         except TimeoutError:
+            if self._music_at is not None and self._music_at <= time.monotonic():
+                self._quieten_others(False)
+                return None
             return TimeToSleep()
 
     async def _handle(self, event: object) -> None:
@@ -157,7 +168,7 @@ class Conversation:
         spoken = self._audio.heard(ahead=2) or (self._last_words if heard.over_kuluchi else "")
         log.debug("heard %r, or %r, while or just after saying %r", *both, spoken[-80:])
         self._stopped_talking_at = heard.stopped_at
-        if not text:  # just "Hey Jarvis"
+        if not text:  # just his name
             await self._hush()
             self._go_ahead()
             return
@@ -171,12 +182,21 @@ class Conversation:
             self._carry_on()
             return
         self._urdu = heard.urdu
+        self._may_sleep = any(map(words.may_mean_bedtime, both))
         called_off = self._approval.heard(*both)
         self._show(you=text)
         busy = bool(self._reply)
         await self._hush()
         if stop and not called_off:
-            self._listen(self._settings.follow_up_seconds) if busy else self._sleep()
+            self._listen(self._settings.follow_up_seconds) if busy or self._vigil.is_on else self._sleep()
+            return
+        if not called_off and any(map(words.is_bedtime, both)):
+            self._vigil.end()
+            self._start(self._good_night())
+            return
+        if (minutes := next((found for found in map(words.stay_awake, both) if found), None)) and not called_off:
+            self._vigil.keep(minutes)
+            self._start(self._say(phrases.staying_awake(minutes).said(self._urdu)))
             return
         note = "" if heard.sure else "(Your wake word was unclear, so this may not have been meant for you.) "
         if called_off:
@@ -227,7 +247,7 @@ class Conversation:
     # ---- listening and sleeping ----
 
     def _go_ahead(self) -> None:
-        """Answers "Hey Jarvis" with a sound that means "I'm listening"."""
+        """Answers his name with a sound that means "I'm listening"."""
         self._audio.play(Clip("", chime()))
         self._quieten_others()
         self._listen(self._settings.follow_up_seconds)
@@ -236,9 +256,10 @@ class Conversation:
         """Keeps the conversation open for this long, or longer if it already was."""
         now = time.monotonic()
         self._open_until = max(self._open_until, now + seconds)
-        self._sleep_at = None if self._they_are_talking else max(self._open_until, now + 1.5)
+        self._sleep_at = None if self._they_are_talking else max(self._open_until, now + 1.5, self._vigil.until)
+        self._music_at = max(self._open_until, now + 1.5) if self._vigil.is_on and not self._they_are_talking else None
         self._ears.awake = True
-        self._show(state="listening")
+        self._show(state="listening", vigil=self._vigil.shown)
 
     async def _mute(self, on: bool) -> None:
         self._ears.muted = on
@@ -248,8 +269,9 @@ class Conversation:
         self._ears.awake = self._they_are_talking = False
         self._fell_asleep_at = time.monotonic()
         self._sleep_at, self._open_until = None, 0.0
+        self._vigil.end()
         self._quieten_others(False)
-        self._show(state="muted" if self._ears.muted else "asleep")
+        self._show(state="muted" if self._ears.muted else "asleep", vigil="")
         full_speed(False)
         self._tidying = asyncio.create_task(self._tidy_up())
 
@@ -259,6 +281,7 @@ class Conversation:
 
     def _quieten_others(self, on: bool = True) -> None:
         """Turns music and videos down during a conversation, and back up afterwards."""
+        self._music_at = None
         if self._others:
             self._others.quieten() if on else self._others.restore()
 
@@ -290,8 +313,8 @@ class Conversation:
         if self._calm_replies >= 5 * self._ears.strictness:
             self._ears.strictness, self._calm_replies = max(0, self._ears.strictness - 1), 0
         overheard = not finished.said and time.monotonic() >= self._open_until
-        goodbye = finished.goodbye and not self._they_are_talking
-        if goodbye or overheard or self._ears.muted:
+        goodbye = finished.goodbye and not self._they_are_talking and (self._may_sleep or not self._vigil.is_on)
+        if goodbye or overheard and not self._vigil.is_on or self._ears.muted:
             self._sleep()
         else:
             # A question deserves some thinking time. If he stayed quiet, the wait isn't extended.
@@ -386,6 +409,10 @@ class Conversation:
         text.put_nowait(words_to_say)
         text.put_nowait(None)
         return await self._talk(text)
+
+    async def _good_night(self) -> tuple[str, bool]:
+        said, _ = await self._say(phrases.GOOD_NIGHT.said(self._urdu))
+        return said, True
 
     # ---- things other than answers ----
 

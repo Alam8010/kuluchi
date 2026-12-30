@@ -3,8 +3,10 @@
 It runs on its own thread, so Kuluchi never misses a word while he thinks or
 talks. It reports Woke, Started, Nothing and Heard (see events.py).
 
-Until "Hey Jarvis" is heard, only the last second and a half of sound is kept
-in memory, and none of it is turned into text.
+While he sleeps, he pays attention only when somebody begins to talk. The first
+two seconds of that are turned into text, here on this PC, to see whether it was
+"Hey Kuluchi" or "Hey Chicken". If not, sound and text are forgotten at once:
+nothing of it is kept, written to the log or sent anywhere.
 """
 
 from __future__ import annotations
@@ -25,7 +27,8 @@ from . import words
 from .config import Settings
 from .events import Heard, Nothing, Started, Woke
 from .hearing_urdu import UrduTranscriber
-from .speech import HEARING_RATE, SpeechDetector, Transcriber, TurnDetector, WakeWord, goes_up
+from .power import full_speed
+from .speech import HEARING_RATE, SpeechDetector, Transcriber, TurnDetector, goes_up
 
 log = logging.getLogger("kuluchi.listening")
 
@@ -35,7 +38,8 @@ _STEP = SpeechDetector.CHUNK / HEARING_RATE  # 32 ms
 class Ears(threading.Thread):
     PAUSE = 0.2  # this much silence is worth asking "was that the end?"
     A_MOMENT = 0.7  # how long to wait when more may follow, but probably won't
-    WAKE_PHRASE = 1.5  # how far back "Hey Jarvis" reaches
+    CALL = 1.9  # his name comes within the first so many seconds of what somebody says
+    BREATH = 0.3  # after a pause as long as this, the next words may be the beginning of something new
     LEAD_IN = 0.5  # sound kept from just before someone was noticed talking
     LONG = 8.0  # stretches longer than this are transcribed as they go
     LONGEST = 90.0
@@ -50,11 +54,9 @@ class Ears(threading.Thread):
         self.report: Callable[[object], None] = lambda event: None
         self._patience = settings.patience_seconds
         self._interruptible = settings.let_me_interrupt
-        self._wake_level = 1 - settings.wake_sensitivity
         self._pool, self._urdu_pool = ThreadPoolExecutor(1, "transcriber"), ThreadPoolExecutor(1, "Urdu transcriber")
         urdu = self._urdu_pool.submit(UrduTranscriber) if settings.urdu else None
-        self._wake, self._vad = WakeWord(), SpeechDetector()
-        self._turn, self._transcribe = TurnDetector(), Transcriber()
+        self._vad, self._turn, self._transcribe = SpeechDetector(), TurnDetector(), Transcriber()
         self._transcribe_urdu = urdu.result() if urdu else None
         self._lately_urdu = False  # which language was spoken last
         self._chunks: queue.SimpleQueue[tuple[np.ndarray, float] | None] = queue.SimpleQueue()
@@ -63,14 +65,14 @@ class Ears(threading.Thread):
         self.muted = False
         self.strictness = 0  # how hard it is to interrupt Kuluchi by voice
 
-        self._recent: deque[tuple[np.ndarray, float]] = deque(maxlen=int(self.WAKE_PHRASE / _STEP))
+        self._recent: deque[tuple[np.ndarray, float]] = deque(maxlen=int(1.5 / _STEP))
         # How loud it was lately, from the microphone and from Kuluchi himself (that reaches back further).
         lately = int(1.5 / _STEP)
         self._picked_up = deque([0.0] * lately, maxlen=lately)
         self._played = deque([0.0] * (lately + int(self.DELAY / _STEP)), maxlen=lately + int(self.DELAY / _STEP))
-        self._unchecked = np.zeros(0, np.float32)
         self._warned = 0.0
         self._clear()
+        self._hang_up()
 
     def hear(self, chunk: np.ndarray, kuluchi: float = 0.0) -> None:
         """Takes the next 32 ms from the microphone, and how loud Kuluchi himself was at that moment."""
@@ -90,6 +92,7 @@ class Ears(threading.Thread):
             if self.muted:
                 self._recent.clear()
                 self._clear()
+                self._hang_up()
                 continue
             try:
                 self._step(*item)
@@ -108,34 +111,81 @@ class Ears(threading.Thread):
         self._picked_up.append(float(np.sqrt(np.mean(chunk**2))))
         self._played.append(kuluchi)
         over_kuluchi = max(list(self._played)[-int(0.5 / _STEP) :]) > 0.001
-        if self._hears_name(chunk):
-            self._named = True
-            if not self.awake or not self._audio:
-                self._begin(self.WAKE_PHRASE, over_kuluchi, from_sleep=not self.awake)
-            self.report(Woke())
-        elif self._audio and (self.awake or self._named):
+        if self._audio and (self.awake or self._named):
             self._follow(chunk, speech)
         elif self._audio:  # he went to sleep in the middle of it
             self._clear()
         elif self.awake and self._someone_is_talking(over_kuluchi):
+            self._hang_up()
             self._begin(self.LEAD_IN, over_kuluchi)
             self.report(Started())
+        elif not self.awake or over_kuluchi and (self.strictness or not self._interruptible):
+            self._listen_for_name(chunk, speech, over_kuluchi)
+        elif self._call:
+            self._hang_up()
 
-    def _hears_name(self, chunk: np.ndarray) -> bool:
-        self._unchecked = np.concatenate([self._unchecked, chunk])
-        if len(self._unchecked) < WakeWord.CHUNK:
-            return False
-        block, self._unchecked = self._unchecked[: WakeWord.CHUNK], self._unchecked[WakeWord.CHUNK :]
-        score = self._wake(block)
-        if score < self._wake_level or max(speech for _, speech in self._recent) < 0.5:
-            return False
-        log.info("wake word, score %.2f", score)
-        self._wake.reset()
-        return True
+    # ---- waiting to be called ----
+
+    def _hang_up(self) -> None:
+        """Forgets what might have been a call."""
+        self._call: list[tuple[np.ndarray, float]] = []
+        self._call_pause = 0.0
+        self._call_judged = 0.0  # up to where it has been checked, in seconds
+        self._call_over = False  # it wasn't for him
+        self._called: Future | None = None
+
+    def _listen_for_name(self, chunk: np.ndarray, speech: float, over_kuluchi: bool) -> None:
+        """Somebody talks while he sleeps. Is it "Hey Kuluchi" or "Hey Chicken"?"""
+        if not self._call:
+            needed, latest, level = self.RULES[0]
+            if sum(speech >= level for _, speech in list(self._recent)[-latest:]) >= needed:
+                self._call = list(self._recent)[-int(self.LEAD_IN / _STEP) :]
+                full_speed(True)  # while he sleeps, he is slow, to spare the battery
+            return
+        self._call_pause = 0.0 if speech >= 0.35 else self._call_pause + _STEP
+        if not self._call_over:
+            self._call.append((chunk, speech))
+        length = len(self._call) * _STEP
+        if self._called and self._called.done():
+            answer, self._called = self._called.result(), None
+            if answer == "yes":
+                self._answer_call(over_kuluchi)
+                return
+            self._call_over = answer == "no" or length > 2 * self.CALL
+        if not self._called and not self._call_over and length - self._call_judged > 0.3:
+            if self._call_pause >= self.PAUSE or length >= max(self.CALL, self._call_judged + 0.6):
+                self._call_judged = length
+                self._called = self._pool.submit(self._is_call, np.concatenate([chunk for chunk, _ in self._call]))
+        if not self._called and self._call_pause >= (self.BREATH if self._call_over else 1.2):
+            self._hang_up()
+            if not self.awake:
+                full_speed(False)
+
+    def _is_call(self, audio: np.ndarray) -> str:
+        """ "yes", "no", or "maybe" if there was only a "Hey" so far."""
+        started = time.perf_counter()
+        text, _ = self._transcribe(audio)
+        called = words.calls_him(text)
+        if not called and self._transcribe_urdu and words.may_be_hey(text):  # the other recogniser may understand it better
+            called = words.calls_him(self._urdu_pool.submit(self._listen_for_urdu, audio).result())
+        if called:
+            log.info("he was called; %.0f ms to be sure of it", 1000 * (time.perf_counter() - started))
+        return "yes" if called else "maybe" if words.only_hey(text) else "no"
+
+    def _answer_call(self, over_kuluchi: bool) -> None:
+        """It was for him. What was said since then belongs to it, so he catches up with that."""
+        call = self._call
+        self._hang_up()
+        self._clear()
+        self._named, self._from_sleep, self._over_kuluchi = True, not self.awake, over_kuluchi
+        self.report(Woke())
+        self._audio = [call[0][0]]
+        for chunk, speech in call[1:]:
+            self._follow(chunk, speech)
 
     def _someone_is_talking(self, over_kuluchi: bool) -> bool:
         if over_kuluchi and not self._interruptible:
-            return False  # then only "Hey Jarvis" stops him
+            return False  # then only his name stops him
         needed, latest, level = self.RULES[self.strictness if over_kuluchi else 0]
         talking = sum(speech >= level for _, speech in list(self._recent)[-latest:]) >= needed
         return talking and not (over_kuluchi and self._is_kuluchi())
@@ -164,10 +214,9 @@ class Ears(threading.Thread):
         self._judgement: Future | None = None
         self._judged = 0
 
-    def _begin(self, seconds: float, over_kuluchi: bool, from_sleep: bool = False) -> None:
-        named = self._named
+    def _begin(self, seconds: float, over_kuluchi: bool) -> None:
         self._clear()
-        self._named, self._from_sleep, self._over_kuluchi = named, from_sleep, over_kuluchi
+        self._over_kuluchi = over_kuluchi
         self._audio = [chunk for chunk, _ in list(self._recent)[-int(seconds / _STEP) :]]
 
     def _follow(self, chunk: np.ndarray, speech: float) -> None:
@@ -208,8 +257,8 @@ class Ears(threading.Thread):
             heard = replace(heard, text=f"{heard.text}؟")  # the recogniser leaves that out, but "جی؟" doesn't mean "جی"
         text = heard.text
         finished = sounds_finished > 0.5 and not words.trails_off(text)
-        if named and not self._earlier and not words.without_name(text, other=heard.other)[0]:
-            wait = self.A_MOMENT  # after only "Hey Jarvis", the question may follow at once
+        if not self._earlier and (named or words.calls_him(text)) and not words.without_name(text, other=heard.other)[0]:
+            wait = self.A_MOMENT  # after only his name, the question may follow at once
         elif finished and (sounds_finished > 0.9 or not text.endswith((",", "،"))) or words.is_whole_answer(text):
             wait = 0.0
         elif self._over_kuluchi and words.is_acknowledgement(text):

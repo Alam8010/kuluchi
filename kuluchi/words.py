@@ -36,7 +36,7 @@ def _phrases(listed: str) -> set[str]:
 
 _STOP = {
     "stop", "stop it", "stop that", "stop talking", "stop there", "stop now", "no stop", "stop stop",
-    "stopped",  # how the transcriber usually writes "Jarvis, stop"
+    "stopped",
     "quiet", "be quiet", "silence", "hush", "shut up", "shush", "enough", "thats enough", "okay enough",
     "wait", "wait wait", "wait a second", "wait a minute", "hold on", "hang on", "one second", "one moment", "pause",
     "never mind", "nevermind", "cancel", "cancel that", "forget it", "forget that",
@@ -108,15 +108,22 @@ _TO_BE_CONTINUED = re.compile(
     r"(?<!رات)(?<!صبح)(?<!شام)(?<!دوپہر)(?<!پیر)(?<!منگل)(?<!بدھ)(?<!جمعرات)(?<!جمعے)(?<!ہفتے)(?<!اتوار)(?<!کل) کو$"  # "tell him"
 )
 
-_NAME = "jarvis"
-_URDU_NAME = re.compile(r"\b(?:ہ[ےی]?)?(?:ج(?:ار?|ر)[وبف]|جار [وب])ی?[سشثص]\w?\b")  # جاروس, جارویش, جاوس, ہجارویس, جار بس...
-_BEFORE_THE_NAME = {"hey", "hi", "hello", "ok", "okay", "yo", "a", "and", "so"} | set(plain("ہے ہی ہےی ہیی ہائے ہیلو اے او ارے اچھا اور تو سنو جی").split())
-_EMPTY_WORDS = {_NAME, "kuluchi", "kulucci", "koluchi", "coluchi", "colucci", "hey", "please", "just", "now"} | set(plain("پلیز ذرا زرا اب یار بھائی ارے مہربانی کلوچی کولوچی کلوچہ").split())
+# What he is called: "Hey Kuluchi" or "Hey Chicken". No recogniser knows the word Kuluchi, so each time it is written a
+# little differently: "Colucci", "Koluchi", "Coluchie", or in one piece with the "hey" as "Heikaluchi" and "Eggluchi".
+_KULUCHI = re.compile(
+    r"(?:h?e[iyg]|he|hay|hi)?[kcgq](?:[aeiouh]+l+[aeiou]*|l+[uo]+)(?:tch|ch|cc|c(?=[iy])|sh)[iye]{1,2}s?|"
+    r"(?:[بہھ]*[ےی]?)?[کقگ][وا]?ل+و[چشج][یےہا]?"
+)
+_CHICKEN = re.compile(r"(?:chi[ck]+[aei]?ns?|chicking?|che[ck]+en|چی?کی?ن)")
+_HEY_CHICKEN = re.compile(r"(?:h?ey|hay|hi|ہ[ےی]?)(?:chi[ck]+[aei]?n|چی?کی?ن)")
+_HEY = {"hey", "hay", "hi", "hei", "ey", "hello", "ok", "okay", "yo"} | set(plain("ہے ہی ہائے ہیلو اے او ارے").split())
+_BEFORE_THE_NAME = _HEY | {"a", "and", "so"} | set(plain("ہےی ہیی اچھا اور تو سنو جی").split())
+_EMPTY_WORDS = {"kuluchi", "chicken", "hey", "please", "just", "now"} | set(plain("پلیز ذرا زرا اب یار بھائی ارے مہربانی چکن").split())
 
 
 def _bare(text: str) -> str:
     """`plain`, without repeated words and those that don't change what is being asked."""
-    words = [w for w in _URDU_NAME.sub(" ", plain(text)).split() if w not in _EMPTY_WORDS]
+    words = [w for w in plain(text).split() if w not in _EMPTY_WORDS and not _KULUCHI.fullmatch(w)]
     return " ".join(w for w, _ in groupby(words))
 
 
@@ -241,36 +248,126 @@ def _says_it_all(text: str, other: str) -> bool:
     return known and len(other.split()) <= len(text.split()) + 2
 
 
-def without_name(text: str, already_talking: bool = False, other: str = "") -> tuple[str, bool]:
-    """Takes "Hey Jarvis" off the front. Also says whether the name was really there.
+def _name_in(words: list[str], within: int = 12) -> tuple[int, int] | None:
+    """Where his name is among the words: from which one up to which one. A "hey" in front of it isn't part of it."""
+    for i, word in enumerate(words[:within]):
+        if _KULUCHI.fullmatch(word) or _HEY_CHICKEN.fullmatch(word):
+            return i, i + 1
+        if _CHICKEN.fullmatch(word) and i and words[i - 1] in _HEY:  # without a "hey" it is just a chicken
+            return i, i + 1
+        joined = word + "".join(words[i + 1 : i + 2])  # "Kulu Chi"
+        if word != joined and words[i + 1].startswith(("ch", "چ")) and _KULUCHI.fullmatch(joined):
+            return i, i + 2
+    return None
 
-    The transcriber sometimes writes the name a little differently ("Jervis",
-    "Javis"), so close is good enough. Anything before the name is dropped,
-    except mid-conversation, where "Thanks, Jarvis" should stay whole.
-    If it isn't there, the `other` recogniser may have caught it.
+
+def calls_him(text: str) -> bool:
+    """Did somebody say "Hey Kuluchi" or "Hey Chicken"? It has to come at the beginning, and "Hey" may only be missing before Kuluchi."""
+    said = plain(text).split()
+    return _name_in(said, within=4) is not None or len(said) == 1 and bool(_CHICKEN.fullmatch(said[0]))  # the "hey" may get lost
+
+
+def may_be_hey(text: str) -> bool:
+    """It began like "Hey", or couldn't be read at all: worth listening more closely."""
+    return not plain(text) or bool(re.match(r"(?:h?[ae][iyg]|he|hi|ha|a|hello|ok|okay)", plain(text)))
+
+
+def only_hey(text: str) -> bool:
+    said = plain(text).split()
+    return bool(said) and all(word in _HEY for word in said)
+
+
+def without_name(text: str, already_talking: bool = False, other: str = "") -> tuple[str, bool]:
+    """Takes "Hey Kuluchi" or "Hey Chicken" off the front. Also says whether the name was really there.
+
+    Anything before the name is dropped, except mid-conversation, where
+    "Thanks, Kuluchi" should stay whole. If it isn't there, the `other`
+    recogniser may have caught it.
     """
-    words = list(re.finditer(r"[^\s,.!?;:،۔؟]+", text))
-    for i, word in enumerate(words[:12]):
-        end = 0
-        if SequenceMatcher(None, plain(word.group()).removesuffix("s"), _NAME.removesuffix("s")).ratio() >= 0.72:
-            end = word.end()
-        elif i + 1 < len(words):  # "jar vis"
-            joined = plain(word.group() + words[i + 1].group())
-            if SequenceMatcher(None, joined, _NAME).ratio() >= 0.9:
-                end = words[i + 1].end()
-        if not end and (name := _URDU_NAME.match(plain(" ".join(w.group() for w in words[i : i + 2])))):
-            end = words[i + name.group().count(" ")].end()
-        if end:
-            before = {plain(w.group()) for w in words[:i]}
-            if already_talking and not before <= _BEFORE_THE_NAME:
-                return text, True
-            return text[end:].lstrip(" ,.!?;:-–—،۔؟"), True
+    found = [w for w in re.finditer(r"[^\s,.!?;:،۔؟]+", text) if plain(w.group())]
+    words = [plain(w.group()).replace(" ", "") for w in found]
+    if place := _name_in(words):
+        if already_talking and not set(words[: place[0]]) <= _BEFORE_THE_NAME:
+            return text, True
+        return text[found[place[1] - 1].end() :].lstrip(" ,.!?;:-–—،۔؟"), True
     if other and not already_talking:
-        rest, found = without_name(other)
-        if found:  # it takes up as many words in both
+        rest, there = without_name(other)
+        if there:  # it takes up as many words in both
             count = len(other.split()) - len(rest.split())
             return " ".join(text.split()[count:]), True
     return text, False
+
+
+# ---- staying awake, and going to sleep ----
+
+_BEDTIME = {
+    "sleep", "go to sleep", "go back to sleep", "you can sleep", "you can go to sleep", "you can go back to sleep", "you may sleep",
+    "you may go to sleep", "time to sleep", "time for bed", "go to bed", "good night", "goodnight", "bye", "bye bye", "goodbye", "good bye",
+} | _phrases(
+    "سو جاؤ|سو جائیں|سو جائیے|سوجاؤ|سوجائیں|سو جا|سونے جاؤ|تم سو جاؤ|آپ سو جائیں|آپ سو جائیے|تم سو سکتے ہو|آپ سو سکتے ہیں|شب بخیر|خدا حافظ|خداحافظ|اللہ حافظ|گڈ نائٹ"
+)
+_STAY_AWAKE = re.compile(
+    r"\b(?:(?:stay|keep|remain|be) (?:yourself |listening and |on and )?awake|(?:stay|keep) (?:on )?listening|"
+    r"(?:dont|do not|never) (?:go (?:back )?to |fall a|you )?sleep|stay up)\b|"
+    r"جاگتے (?:رہ|رہو|رہیں|رہیے|رہنا)|جاگ(?:تی|تا) رہ|(?:سونا|سو جانا|سوجانا) (?:مت|نہیں)|(?:مت|نہ|نہیں) سو(?:نا|و|ئیں|جانا| جانا)?(?: |$)"
+)
+_ABOUT_BED = re.compile(r"\b(?:sleep|asleep|rest|nap|bed|bye|goodbye|good ?night)\b|سو جا|سوجا|سو سکت|نیند|آرام کر|حافظ|بخیر|نائٹ|بائے")
+_NOT_HIM = re.compile(r"\b(?:me|us|him|her|them|baby|kids?|pc|computer|laptop|screen|display|monitor|i|he|she|we|they|why|how|people)\b|کمپیوٹر|سکرین|اسکرین|لیپ|مجھے")
+_COUNT = {
+    word: number for number, words in {
+        1: "a an one ایک", 2: "two couple دو", 3: "three تین", 4: "four چار", 5: "five پانچ", 6: "six چھ چھے", 7: "seven سات", 8: "eight آٹھ",
+        9: "nine نو", 10: "ten دس", 11: "eleven گیارہ", 12: "twelve بارہ", 15: "fifteen پندرہ", 20: "twenty بیس", 25: "پچیس", 30: "thirty تیس",
+        40: "forty چالیس", 45: "پینتالیس", 50: "fifty پچاس", 60: "sixty ساٹھ", 90: "ninety نوے", 0.5: "half آدھا آدھے", 1.5: "ڈیڑھ", 2.5: "ڈھائی",
+    }.items() for word in plain(words).split()
+}  # fmt: skip
+_UNIT = re.compile(r"(second|سیکنڈ|سیکنڑ)|(minute|min\b|منٹ)|(hour|گھنٹ)")
+FOREVER = float("inf")
+
+
+def is_bedtime(text: str) -> bool:
+    """He is to go to sleep now. (He himself, not the PC.)"""
+    bare = re.sub("^(?:okay|ok|alright|all right|thanks|thank you|اچھا|اوکے|ٹھیک ہے|شکریہ) ", "", _bare(text))
+    return bare in _BEDTIME
+
+
+def may_mean_bedtime(text: str) -> bool:
+    """Is there anything in it about going to sleep, or a goodbye?"""
+    return bool(_ABOUT_BED.search(plain(text)))
+
+
+def stay_awake(text: str) -> float | None:
+    """For how many minutes he was asked to stay awake; FOREVER means until they tell him to sleep. None if it wasn't about that."""
+    said = plain(text)
+    asked = _STAY_AWAKE.search(said)
+    if not asked or len(said.split()) > 20 or _NOT_HIM.search(said[: asked.end()]) or text.strip().endswith(("?", "؟")) and not re.match(
+        r"(?:hey \w+ )?(?:can|could|will|would) you|کیا", said
+    ):
+        return None
+    return _minutes(said) or FOREVER
+
+
+def _minutes(said: str) -> float:
+    """ "an hour and a half" is 90. 0 if no length of time is mentioned."""
+    total, number, unit = 0.0, 0.0, 0.0
+    words = said.split()
+    for i, word in enumerate(words):
+        if match := _UNIT.match(word):
+            unit = 1 / 60 if match[1] else 1 if match[2] else 60
+            total += (number or 1) * unit
+            number = 0.0
+        elif re.fullmatch(r"\d+(?:\.\d+)?", word):
+            number = float(word)
+        elif word in _COUNT:
+            count = _COUNT[word]
+            if word in {"half", *plain("آدھا آدھے").split()} and unit and words[i - 1] in {"a", "and"}:
+                total += unit / 2  # "two hours and a half"
+            elif word in {"a", "an"}:
+                number = number or 1
+            else:  # "twenty five", and "half an hour"
+                number = number + count if number >= 20 and count < 10 else count
+        elif word == "few":
+            number = 3
+    return total
 
 
 def is_echo(heard: str, spoken: str) -> bool:

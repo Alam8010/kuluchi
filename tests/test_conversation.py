@@ -37,7 +37,7 @@ REPLIES = {
 
 LINES = [
     "I have a dentist appointment tomorrow.",
-    "Hey Jarvis, what is the capital of France?",
+    "Hey Kuluchi, what is the capital of France?",
     "What is the capital of France?",
     "And of Spain?",
     "Good night.",
@@ -50,13 +50,19 @@ LINES = [
     "call the bank at five.",
     "Did you put the rice on?",
     "Type a long letter.",
-    "Hey Jarvis, बैटरी कितनी है?",
+    "Hey chicken, बैटरी कितनी है?",
     "जी हाँ।",
     "एक कहानी सुनाओ।",
     "हाँ, अच्छा।",
     "अच्छा, और कल मौसम कैसा रहेगा?",
     "रुको।",
     "ख़ुदा हाफ़िज़।",
+    "Hey chicken.",
+    "Hey chicken, open the kitchen door.",
+    "The chicken is ready, come and eat.",
+    "Stay awake for two minutes.",
+    "Go to sleep.",
+    "Tell me the story, and then stop.",
 ]
 
 
@@ -90,7 +96,7 @@ def test_another_brain(stage):
         assert s.brain.used == ["gpt"] and not s.brain.asked
         await s.until("asleep")
         woken = s.brain.woken
-        await s.say("Hey Jarvis, what is the capital of France?")
+        await s.say("Hey Kuluchi, what is the capital of France?")
         await s.until("speaking")
         assert s.brain.woken == woken + 1 and len(s.brain.asked) == 1  # it could get ready while they were talking
 
@@ -105,7 +111,7 @@ def test_wake_answer_follow_up_and_sleep(stage):
         await asyncio.sleep(1.5)
         assert s.state == "asleep" and not s.brain.asked
 
-        done = await s.say("Hey Jarvis, what is the capital of France?")
+        done = await s.say("Hey Kuluchi, what is the capital of France?")
         await s.until("speaking")
         print(f"\nanswer began {time.monotonic() - done:.2f} s after the question (the brain pretends to need 0.3 s)")
         await s.until("listening")
@@ -115,6 +121,39 @@ def test_wake_answer_follow_up_and_sleep(stage):
         assert [plain(q) for q in s.brain.asked] == ["what is the capital of france", "and of spain"]
         await s.say("Good night.")
         await s.until("asleep", within=6)
+
+    asyncio.run(stage.run(scene))
+
+
+def test_the_other_name_and_staying_awake(stage):
+    async def scene(s):
+        await _started(s)
+        await s.until("asleep")
+        await s.say("The chicken is ready, come and eat.")  # there is no "hey"
+        await asyncio.sleep(1.5)
+        assert s.state == "asleep"
+        done = await s.say("Hey chicken.")  # only his name
+        await s.until("listening", within=3)
+        print(f"\nawake {time.monotonic() - done:.2f} s after his name")
+        assert not s.brain.asked
+        await s.say("Stay awake for two minutes.")
+        await s.until("speaking")
+        await s.until("listening")
+        assert s.vigil.startswith("awake until") and not s.brain.asked
+        await asyncio.sleep(9)  # twice as long as he would wait normally
+        assert s.state == "listening"
+        await s.say("And of Spain?")  # without his name
+        await s.until("speaking")
+        await s.until("listening")
+        await s.say("Did you put the rice on?")  # not meant for him, but that doesn't end it either
+        await s.until_asked(2)
+        await asyncio.sleep(2)
+        await s.say("Stop.")
+        await asyncio.sleep(2)
+        assert s.state == "listening" and s.vigil
+        await s.say("Go to sleep.")
+        await s.until("asleep", within=6)
+        assert not s.vigil and len(s.brain.asked) == 2
 
     asyncio.run(stage.run(scene))
 
@@ -190,7 +229,7 @@ def test_urdu_and_english_in_one_conversation(stage):
     async def scene(s):
         await _started(s)
         await s.until("asleep")
-        done = await s.say("Hey Jarvis, बैटरी कितनी है?")
+        done = await s.say("Hey chicken, बैटरी कितनी है?")
         await s.until("speaking")
         print(f"\nanswer began {time.monotonic() - done:.2f} s after the question (the brain pretends to need 0.3 s)")
         await s.until("listening")

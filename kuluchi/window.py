@@ -2,7 +2,8 @@
 
     click the chicken   wake him, stop him talking, or send him back to sleep
     Mute                he stops listening altogether until you unmute him
-    Models              choose what he thinks with: Claude, GPT, or a model on this PC
+    the yellow box      which model he thinks with, and a list for changing that (see picker.py)
+    Models              sign in, add keys, and download models
     Voice               try another voice; the one you pick is kept
     F11, or the corner  full screen, and back again (Esc also leaves it)
 """
@@ -21,24 +22,25 @@ from ctypes import wintypes
 from tkinter.font import Font
 from typing import TYPE_CHECKING, Any
 
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageTk
 
 from . import config
 from .chicken import GREY, YELLOW, Chicken, Pose, between, mix
 from .events import Muted, NewVoice, Tapped
+from .looks import BACKGROUND, BUTTON, BUTTON_HOVER, DIM, EDGE, EDGE_HOVER, MAIN, TEXT, pill
 from .models_page import ModelsPage
+from .picker import Picker
 from .urdu import is_urdu
 
 if TYPE_CHECKING:
     from .audio import Audio  # slow to load, and the window should appear at once
     from .choices import Choices
 
-BACKGROUND, TEXT, DIM = "#0b0f16", "#e9eff8", "#8090a8"
-BUTTON, BUTTON_HOVER = "#171e2a", "#242e3f"
 
 STATES = {
     "starting": "Waking up…",
-    "asleep": "Say “Hey Jarvis”",
+    "downloading": "Getting my ears and my voice…",
+    "asleep": "Say “Hey Kuluchi” or “Hey Chicken”",
     "listening": "I'm listening",
     "thinking": "Thinking…",
     "speaking": "Click me and I'll stop",
@@ -46,7 +48,7 @@ STATES = {
     "resting": "Resting while you're away",
     "problem": "Something's wrong",
 }
-LYING_DOWN = {"starting", "asleep", "muted", "resting"}
+LYING_DOWN = {"starting", "downloading", "asleep", "muted", "resting"}
 
 
 class Actor:
@@ -97,7 +99,7 @@ class Actor:
 
 
 class Window:
-    WIDTH, HEIGHT = 380, 560  # to begin with; it can have any size, up to the whole screen
+    WIDTH, HEIGHT = 400, 660  # to begin with; it can have any size, up to the whole screen
 
     def __init__(self, settings: config.Settings, choices: Choices) -> None:
         self._settings, self.choices = settings, choices
@@ -109,13 +111,14 @@ class Window:
         root.title("Kuluchi")
         root.configure(bg=BACKGROUND)
         self._scale = root.winfo_fpixels("1i") / 96
-        root.minsize(self._px(360), self._px(440))
+        root.minsize(self._px(360), self._px(580))
         self._place()
         self._canvas = canvas = tk.Canvas(root, bg=BACKGROUND, highlightthickness=0)
         canvas.pack(fill="both", expand=True)
 
         self._chicken, self._actor = Chicken(_rgb(BACKGROUND)), Actor()
         self._state, self._problem, self._resting = "starting", "", False
+        self._vigil, self._progress, self._try_again = "", None, None
         self._sentence = self._caption = ""  # what Kuluchi is saying, and what is shown of it
         self._icon = ImageTk.PhotoImage(self._chicken.draw(Pose(YELLOW, stands=1, eyes=1), 0, 64))
         root.iconphoto(True, self._icon)
@@ -125,7 +128,7 @@ class Window:
         self._status = self._label(TEXT)
         self._you = self._label(DIM)
         self._kuluchi = self._label(TEXT)
-        self._mind = self._label(DIM)
+        self._track, self._arrived = (canvas.create_rectangle(0, 0, 0, 0, fill=colour, outline="") for colour in (BUTTON, MAIN))
         self._mute = self._button("Mute", self._toggle_mute)
         self._button("Models", lambda _: self.open_models())
         self._button("Voice", self._choose_voice)
@@ -133,13 +136,14 @@ class Window:
         self._corner = canvas.create_text(0, 0, text="⛶", fill=DIM, anchor="ne", tags="corner")
         self._on_top = tk.BooleanVar(root, value=False)
         self._full = tk.BooleanVar(root, value=False)
+        self._picker = Picker(root, choices, self._px, self.open_models)
         self._page = ModelsPage(root, choices, self._px, self._menu, self._pop_up)
 
-        for tag, pressed in (("bird", lambda _: self.post(Tapped())), ("corner", lambda _: self._fill_screen())):
+        for tag, pressed in (("bird", lambda _: self._tapped()), ("corner", lambda _: self._fill_screen())):
             canvas.tag_bind(tag, "<Button-1>", pressed)
             canvas.tag_bind(tag, "<Enter>", lambda _: canvas.configure(cursor="hand2"))
             canvas.tag_bind(tag, "<Leave>", lambda _: canvas.configure(cursor=""))
-        root.bind("<space>", lambda _: None if self._page.is_open else self.post(Tapped()))
+        root.bind("<space>", lambda _: None if self._page.is_open or isinstance(root.focus_get(), tk.Entry) else self._tapped())
         root.bind("<F11>", lambda _: self._fill_screen())
         root.bind("<Escape>", self._back)
         canvas.bind("<Configure>", lambda _: self._arrange())
@@ -155,11 +159,21 @@ class Window:
         self._root.mainloop()
 
     def show(self, **news: Any) -> None:
-        """Changes what the window shows: state, you, problem, resting, models. Can be called from any thread."""
+        """Changes what the window shows: state, you, problem, resting, models, vigil (until when he stays awake), progress
+        (of the first download) and try_again (what a click does after a problem). Can be called from any thread."""
         self._news.put(news)
 
-    def open_models(self) -> None:
-        self._page.open()
+    def open_models(self, at: str = "") -> None:
+        self._page.open(at)
+
+    def _tapped(self) -> None:
+        if self._picker.is_open:
+            return  # the click only closes the list
+        if self._problem and self._try_again:
+            again, self._try_again = self._try_again, None
+            again()
+        else:
+            self.post(Tapped())
 
     @property
     def _mood(self) -> str:
@@ -174,6 +188,8 @@ class Window:
     def _back(self, _: tk.Event) -> None:
         if self._page.is_open:
             self._page.close()
+        elif self._picker.is_open:
+            self._picker.close()
         elif self._full.get():
             self._fill_screen(False)
 
@@ -184,26 +200,30 @@ class Window:
         if width < 50 or height < 50:
             return
         self._width = width
-        bigger = min(2.0, max(1.0, min(width / 380, height / 560)))
-        side = min(width * 0.78, height - 300 * bigger if height > 700 else height * 0.5, 460)
-        side = max(150.0, side)
+        above = 12.0 + self._picker.HEIGHT  # the model in use, and the search
+        wide = min(width - 58, 560)
+        self._picker.place(px((width - wide) / 2 - (13 if width < 640 else 0)), px(12), px(wide), px(height - 62))
+        bigger = min(2.0, max(1.0, min(width / 400, height / 660)))
+        room = height - above - 60
+        side = max(150.0, min(width * 0.78, room - 220 * bigger if height > 760 else room * 0.56, 460))
         self._side = px(side)
         self._picture = ImageTk.PhotoImage(Image.new("RGB", (self._side, self._side), BACKGROUND))
         canvas.itemconfigure(self._bird, image=self._picture)
         used = side + 190 * bigger
-        top = max(14.0, (height - 60 - used) / 2 if height > 700 else 14.0)
+        top = above + max(6.0, (room - used) / 2 if height > 760 else 6.0)
         middle = px(width / 2)
         canvas.coords(self._bird, middle, px(top))
         canvas.coords(self._status, middle, px(top + side + 4))
         self._words_at = top + side + 4 + 38 * bigger
-        for label, size in ((self._status, 13), (self._you, 10), (self._kuluchi, 11), (self._mind, 9), (self._corner, 13)):
-            grows = 1 if label in (self._mind, self._corner) else bigger
+        for label, size in ((self._status, 13), (self._you, 10), (self._kuluchi, 11), (self._corner, 15)):
+            grows = 1 if label == self._corner else bigger
             canvas.itemconfigure(label, font=("Segoe UI", round(size * grows)))
             if label != self._corner:
                 canvas.itemconfigure(label, width=px(min(width - 36, 900)))
         canvas.coords(self._you, middle, px(self._words_at))
-        canvas.coords(self._mind, middle, px(height - 76))
-        canvas.coords(self._corner, px(width - 12), px(8))
+        self._bar_at = px(width / 2 - 120), px(self._words_at), px(width / 2 + 120), px(self._words_at + 8)
+        self._show_progress()
+        canvas.coords(self._corner, px(width - 12), px(12))
         left = width / 2 - (4 * 80 + 3 * 8) / 2
         for number, tag in enumerate(("Mute", "Models", "Voice", "More")):
             back, label = canvas.find_withtag(f"button {tag}")
@@ -229,18 +249,33 @@ class Window:
         self._state = news.get("state", self._state)
         self._problem = news.get("problem", self._problem)
         self._resting = news.get("resting", self._resting)
-        self._canvas.itemconfigure(self._status, text=self._problem or STATES[self._mood])
+        self._vigil = news.get("vigil", self._vigil)
+        self._try_again = news.get("try_again", self._try_again)
+        if "progress" in news:
+            self._progress = news["progress"]
+            self._show_progress()
+        status = self._problem or STATES[self._mood]
+        if self._mood == "listening" and self._vigil:
+            status = f"I'm listening, {self._vigil}"
+        self._canvas.itemconfigure(self._status, text=status)
         self._canvas.itemconfigure(self._mute, text="Unmute" if self._state == "muted" else "Mute")
         if "models" in news:
-            brain = self.choices.in_use
-            plan = " · using ChatGPT plan" if self._settings.brain == "gpt" else " · on this PC" if self._settings.brain.startswith("local:") else ""
-            self._canvas.itemconfigure(self._mind, text=f"{brain}{plan}" if brain else "No model chosen yet")
+            self._picker.refresh()
             self._page.refresh()
         if "you" in news:
             said = _shorten(news["you"], 90)
             self._sentence = self._caption = ""
             self._write(self._you, f"“{said[:1].upper()}{said[1:]}”")
             self._put_words()
+
+    def _show_progress(self) -> None:
+        """How much of the speech files has arrived, the very first time."""
+        left, top, right, bottom = getattr(self, "_bar_at", (0, 0, 0, 0))
+        share = self._progress
+        if share is None:
+            right = left = 0
+        self._canvas.coords(self._track, left, top, right, bottom)
+        self._canvas.coords(self._arrived, left, top, left + (right - left) * (share or 0), bottom)
 
     def _draw(self, now: float) -> None:
         if not self._side:
@@ -343,20 +378,15 @@ class Window:
 
     def _button(self, text: str, pressed: Callable[[tk.Event], None]) -> int:
         """A rounded button for the row along the bottom. Returns its text, so that it can be changed."""
-        looks = [self._pill(self._px(80), self._px(34), colour) for colour in (BUTTON, BUTTON_HOVER)]
+        px = self._px
+        looks = [pill(px(80), px(34), fill, edge, BACKGROUND, px(12), max(1, px(1))) for fill, edge in ((BUTTON, EDGE), (BUTTON_HOVER, EDGE_HOVER))]
         tag = f"button {text}"
         back = self._canvas.create_image(0, 0, image=looks[0], anchor="nw", tags=(tag,))
-        label = self._canvas.create_text(0, 0, text=text, fill=TEXT, font=("Segoe UI", 10), tags=(tag,))
+        label = self._canvas.create_text(0, 0, text=text, fill=TEXT, font=("Segoe UI Semibold", 10), tags=(tag,))
         self._canvas.tag_bind(tag, "<Button-1>", pressed)
         self._canvas.tag_bind(tag, "<Enter>", lambda _: self._canvas.itemconfigure(back, image=looks[1]))
         self._canvas.tag_bind(tag, "<Leave>", lambda _: self._canvas.itemconfigure(back, image=looks[0]))
         return label
-
-    @staticmethod
-    def _pill(width: int, height: int, colour: str) -> ImageTk.PhotoImage:
-        big = Image.new("RGB", (width * 4, height * 4), BACKGROUND)
-        ImageDraw.Draw(big).rounded_rectangle((0, 0, width * 4 - 1, height * 4 - 1), radius=height * 1.4, fill=colour)
-        return ImageTk.PhotoImage(big.resize((width, height), Image.Resampling.LANCZOS))
 
     def _place(self) -> None:
         """Starts in the bottom right corner, just above the taskbar."""

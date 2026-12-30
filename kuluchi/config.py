@@ -5,16 +5,21 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import sys
 import tomllib
 from dataclasses import dataclass, fields
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parent.parent
-SETTINGS_FILE = PROJECT / "settings.toml"
+# True in the version that anybody can download and install. Anthropic doesn't allow such a program to offer the sign-in
+# to a Claude plan, so there Claude needs a key. (https://code.claude.com/docs/en/legal-and-compliance)
+INSTALLED = bool(getattr(sys, "frozen", False))
 
 # Programs, models and Kuluchi's memory live here, outside the code folder, so
 # the code can be moved or updated without losing anything.
 HOME = Path(os.environ.get("KULUCHI_HOME") or Path.home() / ".kuluchi")
+SETTINGS_FILE = (HOME if INSTALLED else PROJECT) / "settings.toml"
 MODELS = HOME / "models"
 DATA = HOME / "data"
 LOGS = HOME / "logs"
@@ -45,17 +50,27 @@ def sounds_like_a_woman(voice: str) -> bool:
     return voice.startswith(("F", "bf"))
 
 
+_RETIRED = {"wake_sensitivity"}  # settings that older files may still have
+
+
+def model_setting(brain: str) -> str:
+    """The setting that says which model of Claude, GPT or another service it should be."""
+    return "everyday_model" if brain == "claude" else f"{brain}_model"
+
+
 @dataclass
 class Settings:
     voice: str = "M3"
     speaking_speed: float = 1.0
     urdu: bool = True
     personality: str = "warm, sharp and quietly witty, like a trusted butler who has become a friend"
-    brain: str = ""  # "claude", "gpt", "local:" and the name of a model, or nothing as long as none has been chosen
+    brain: str = ""  # "claude", "gpt", "gemini", "deepseek", "openrouter", "local:" and the name of a model, or nothing yet
     everyday_model: str = "sonnet"
     expert_model: str = "opus"
     gpt_model: str = ""
-    wake_sensitivity: float = 0.5
+    gemini_model: str = ""
+    deepseek_model: str = ""
+    openrouter_model: str = ""
     follow_up_seconds: float = 10.0
     patience_seconds: float = 2.0
     let_me_interrupt: bool = True
@@ -74,6 +89,8 @@ class Settings:
             raise ValueError(f"settings.toml has a mistake in it: {mistake}") from None
         known = {f.name: f for f in fields(cls)}
         for name, value in values.items():
+            if name in _RETIRED:
+                continue
             if name not in known:
                 raise ValueError(f"settings.toml: I don't know the setting '{name}'.")
             wanted = type(getattr(settings, name))
@@ -84,6 +101,13 @@ class Settings:
                 raise ValueError(f"settings.toml: '{name}' should look like {example}, not {found}.")
             setattr(settings, name, value)
         return settings
+
+
+def prepare() -> None:
+    """The installed version keeps its settings with his memory, because the folder of a program can't be written to."""
+    if INSTALLED and not SETTINGS_FILE.exists():
+        HOME.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(PROJECT / "settings.toml", SETTINGS_FILE)
 
 
 def save(name: str, value: str, path: Path = SETTINGS_FILE) -> None:

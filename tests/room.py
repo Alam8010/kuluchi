@@ -158,6 +158,7 @@ class Stage:
         self._folder = tempfile.TemporaryDirectory()  # removed when the tests are over
         self.states: list[tuple[float, str]] = []
         self.captions: list[str] = []
+        self.vigil = ""
 
     def rehearse(self, *lines: str) -> None:
         """Prepares the person's lines, so that doing so can't slow down a scene. Urdu ones are in Devanagari."""
@@ -169,11 +170,12 @@ class Stage:
             samples = samples[loud[0] : loud[-1] + 800]
             self._lines[text] = samples * 0.07 / np.sqrt(np.mean(samples**2))
 
-    def _show(self, state: str | None = None, you: str | None = None) -> None:
+    def _show(self, state: str | None = None, you: str | None = None, vigil: str | None = None) -> None:
         if state and (not self.states or self.states[-1][1] != state):
             self.states.append((time.monotonic(), state))
         if you:
             self.captions.append(you)
+        self.vigil = self.vigil if vigil is None else vigil
 
     @property
     def state(self) -> str:

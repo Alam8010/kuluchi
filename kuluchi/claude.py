@@ -1,4 +1,4 @@
-"""Kuluchi's mind when it is Claude, on your own Claude plan.
+"""Kuluchi's mind when it is Claude, on your own Claude plan. (The version for everybody uses a key instead; see signin.py.)
 
 A quick everyday model holds the conversation and uses the PC tools. For hard
 questions it calls in a stronger one, the "expert".
@@ -28,8 +28,8 @@ from claude_agent_sdk import (
     create_sdk_mcp_server,
 )
 
-from . import instructions, phrases
-from .config import HOME, Settings
+from . import instructions, phrases, signin
+from .config import HOME, INSTALLED, Settings
 from .pc import PC, tools_for
 from .phrases import Phrase
 from .talker import BrainProblem
@@ -119,6 +119,8 @@ class Claude:
         await asyncio.shield(self._connecting)  # being interrupted shouldn't leave it half connected
 
     async def _connect(self) -> None:
+        if INSTALLED and not (signin.KEY.is_here and signin.claude_program().exists()):
+            raise BrainProblem(phrases.signed_out("Claude"))
         client = ClaudeSDKClient(self._options())
         try:
             await client.connect()
@@ -173,7 +175,8 @@ class Claude:
             },
             include_partial_messages=True,
             cwd=workplace,
-            env={
+            cli_path=signin.claude_program(),
+            env=({"ANTHROPIC_API_KEY": signin.KEY.get()} if INSTALLED else {}) | {
                 "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
                 "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
                 "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
@@ -241,6 +244,8 @@ class Claude:
     def _explain(self, error: str) -> Phrase:
         if error == "authentication_failed":
             return phrases.signed_out("Claude")
+        if INSTALLED and error in {"rate_limit", "billing_error"}:
+            return phrases.no_credit("Claude") if error == "billing_error" else phrases.too_much("Claude")
         if error in {"rate_limit", "billing_error"}:
             return phrases.used_up("Claude", datetime.fromtimestamp(self._limit_resets_at) if self._limit_resets_at else None)
         return phrases.out_of_reach("Claude") if error == "server_error" else phrases.troubled("Claude")

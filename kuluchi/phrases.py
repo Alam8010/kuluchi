@@ -71,6 +71,22 @@ NOT_ALLOWED = Phrase(
     "ChatGPT के मुताबिक़ आप का account मेरे साथ नहीं चल सकता। Models में से कोई और model चुन लीजिए।",
 )
 DONE = Phrase("Done.", "हो गया।")
+GOOD_NIGHT = Phrase("Good night.", "शब बख़ैर।")
+
+
+def staying_awake(minutes: float) -> Phrase:
+    """`minutes` is infinity if they gave no time."""
+    if minutes == float("inf"):
+        return Phrase("All right, I'll stay awake until you tell me to go to sleep.", "ठीक है, जब तक आप सोने को नहीं कहेंगे, तब तक मेरी नींद की छुट्टी।")
+    if minutes < 1:
+        number, english, in_urdu = round(minutes * 60), "second", "second"
+    elif minutes >= 60 and minutes % 30 == 0:
+        number, english, in_urdu = minutes / 60, "hour", "घंटे"
+    else:
+        number, english, in_urdu = round(minutes), "minute", "मिनट"
+    in_urdu = "घंटा" if in_urdu == "घंटे" and number == 1 else in_urdu
+    return Phrase(f"All right, I'll stay awake for {number:g} {english}{'' if number == 1 else 's'}.", f"ठीक है, {number:g} {in_urdu} तक मेरी नींद की छुट्टी।")
+
 
 # The brains that can have these problems are called "Claude" and "GPT".
 
@@ -108,6 +124,27 @@ def signed_out(name: str) -> Phrase:
     return Phrase(
         f"I'm not signed in to {name}. Please press Models in my window, and sign in there.",
         f"{name} में sign in नहीं है। मेरी window में Models दबाइए, और वहाँ sign in कर लीजिए।",
+    )
+
+
+def bad_key(name: str) -> Phrase:
+    return Phrase(
+        f"{name} doesn't accept my key any more. Please press Models in my window, and connect it again.",
+        f"{name} मेरी key क़ुबूल नहीं कर रहा। मेरी window में Models दबाइए, और उसे दोबारा जोड़ दीजिए।",
+    )
+
+
+def no_credit(name: str) -> Phrase:
+    return Phrase(
+        f"There isn't enough credit left on your {name} account. You can add some on their website, or choose another model under Models.",
+        f"आप के {name} account में पैसे कम हैं। उन की website पर डाल दीजिए, या Models में से कोई और model चुन लीजिए।",
+    )
+
+
+def too_much(name: str) -> Phrase:
+    return Phrase(
+        f"{name} has reached its limit for now. Try again in a minute, or choose another model under Models.",
+        f"{name} की हद फ़िलहाल पूरी हो गई है। एक मिनट बाद कोशिश कीजिए, या Models में से कोई और model चुन लीजिए।",
     )
 
 

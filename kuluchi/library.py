@@ -124,6 +124,18 @@ def download(model: Model, progress: Callable[[float], None], cancelled: threadi
         raise LibraryProblem(f"The download couldn't be saved: {error.strerror or error}") from error
 
 
+def fetch(file: File, target: Path, progress: Callable[[float], None], cancelled: threading.Event) -> None:
+    """Gets a single file that isn't a model."""
+    try:
+        _get(file, target, lambda arrived: progress(arrived / file.size), cancelled)
+    except httpx2.HTTPError as error:
+        log.warning("a download stopped: %r", error)
+        raise LibraryProblem("The download stopped. Check the internet connection, then try again to go on.") from error
+    except OSError as error:
+        log.exception("couldn't save a download")
+        raise LibraryProblem(f"The download couldn't be saved: {error.strerror or error}") from error
+
+
 def delete(model: Model) -> None:
     for path in (model.path, _unfinished(model.path)):
         try:

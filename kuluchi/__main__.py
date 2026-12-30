@@ -16,7 +16,6 @@ import subprocess
 import sys
 import threading
 
-import pywintypes
 import win32api
 import win32con
 import win32event
@@ -43,8 +42,6 @@ def main() -> None:
     only_one = win32event.CreateMutex(None, False, "Kuluchi is running")
     if win32api.GetLastError() == winerror.ERROR_ALREADY_EXISTS:
         _show_the_running_one()
-        return
-    if not _alone():
         return
     _keep_a_log()
     _open_no_text_windows()
@@ -131,7 +128,7 @@ class Mind(threading.Thread):
         audio = Audio(ears.hear, self._settings.microphone, self._settings.speaker)
         others = OtherSounds(DATA / "turned_down.json")
         talk = Conversation(
-            self._settings, audio, ears, voice, brain, pc.approval, pc.reminder_list, self._window.show, others, pc.brake
+            self._settings, audio, ears, voice, brain, pc.approval, pc.reminder_list, self._window.show, others, pc.brake, pc.vigil
         )
         others.start()
         ears.start()
@@ -175,18 +172,6 @@ class Mind(threading.Thread):
                 told = problem
                 self._window.show(problem=problem)
             await asyncio.sleep(1)
-
-
-def _alone() -> bool:
-    """Jarvis, who may be on this PC as well, wakes up at the same words. With both running, both would answer."""
-    while True:
-        try:
-            win32api.CloseHandle(win32event.OpenMutex(win32con.SYNCHRONIZE, False, "Jarvis is running"))
-        except pywintypes.error:
-            return True
-        text = "Jarvis is running, and he listens for “Hey Jarvis” too, so both of us would answer you at once.\n\nClose Jarvis, then press Retry."
-        if ctypes.windll.user32.MessageBoxW(None, text, "Kuluchi", 0x35) != win32con.IDRETRY:
-            return False
 
 
 def _keep_a_log() -> None:

@@ -50,6 +50,7 @@ from .looking import CONTROLS, NO_CHANGE, Box, Look, Thing, Window, changes, fin
 from .memory import Lines, Reminders
 from .power import go_to_sleep
 from .screen import Picture, Screen, bring_to_front, real_pixels, windows
+from .vigil import Vigil
 
 log = logging.getLogger("kuluchi.pc")
 
@@ -77,6 +78,7 @@ class PC:
     def __init__(self, reminders: Reminders | None = None, data: Path = DATA) -> None:
         self.approval = Approval()
         self.brake = Brake()
+        self.vigil = Vigil()
         self.hands = threading.Lock()  # two tools at once would get in each other's way
         self.screen = Screen(self.brake)
         self.facts = Lines(data / "memory.md")
@@ -562,6 +564,14 @@ class PC:
             go_to_sleep if action == "sleep" else lambda: subprocess.run(["shutdown", *commands[action]])
         )
         return "It will happen in ten seconds. Until then they can call it off."
+
+    def stay_awake(self, minutes: Annotated[float | None, "How long. Leave it out for: until they tell you to sleep"] = None) -> str:
+        """Stay awake yourself and go on listening, even if they say nothing for a while. This is about you, not about the PC."""
+        if minutes is not None and minutes <= 0:
+            self.vigil.end()
+            return "You will fall asleep as usual again."
+        self.vigil.keep(float("inf") if minutes is None else minutes)
+        return "You will stay awake " + ("until they tell you to sleep." if minutes is None else f"for {minutes:g} minutes.")
 
     # ---- reminders, notes and memory ----
 

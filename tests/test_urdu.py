@@ -20,7 +20,7 @@ from kuluchi.words import Hearing
 # ---- what was said ----
 
 
-@pytest.mark.parametrize("text", ["رکو", "جاروس رکو", "رکو رکو رکو", "نہیں رکو", "اچھا بس", "بس کرو یار", "چپ ہو جاؤ", "ایک منٹ", "رہنے دیں", "بہت ہو گیا"])
+@pytest.mark.parametrize("text", ["رکو", "کلوچی رکو", "رکو رکو رکو", "نہیں رکو", "اچھا بس", "بس کرو یار", "چپ ہو جاؤ", "ایک منٹ", "رہنے دیں", "بہت ہو گیا"])
 def test_stop(text):
     assert words.is_stop(text)
 
@@ -40,7 +40,7 @@ def test_not_acknowledgement(text):
     assert not words.is_acknowledgement(text)
 
 
-@pytest.mark.parametrize("text", ["جی", "ہاں", "جی ہاں", "ہاں ہاں کر دو", "ٹھیک ہے کر دیں", "جی بالکل", "جاروس ہاں", "کر دیجیے", "اچھا ٹھیک ہے"])
+@pytest.mark.parametrize("text", ["جی", "ہاں", "جی ہاں", "ہاں ہاں کر دو", "ٹھیک ہے کر دیں", "جی بالکل", "کلوچی ہاں", "کر دیجیے", "اچھا ٹھیک ہے"])
 def test_yes(text):
     assert words.is_yes(text)
 
@@ -92,8 +92,8 @@ def test_follow_up():
         ("Go on.", -0.01, "کون", False),
         ("Gana Roko", -0.19, "گانا روکو", True),
         ("Screen key brightness.", -0.04, "اسکرین کی برائٹنس بڑھا دو", True),
-        ("Hey Jarvis, YouTube Lagado.", -0.03, "ہی جاروس یوٹیوب لگا دو", True),
-        ("Hey Jarvis, put on YouTube.", -0.01, "ہے جاویس پٹ آن یوٹیوب", False),
+        ("Hey Kuluchi, YouTube Lagado.", -0.03, "ہی کولوچی یوٹیوب لگا دو", True),
+        ("Hey Kuluchi, put on YouTube.", -0.01, "ہے کلوچی پٹ آن یوٹیوب", False),
         ("Lock the laptop.", -0.01, "مات تو ماب تھا", False),
         ("How old is Ashra Tutinam?", -0.29, "اورڈزاشرا دودی نا۔", False),
     ],
@@ -108,7 +108,7 @@ def test_noises_are_not_urdu(sounds_like):
     assert words.which_language("", -1.0, sounds_like, lately_urdu=True) == Hearing("")
 
 
-@pytest.mark.parametrize(("english", "in_urdu"), [("Hmm.", "ہم"), ("Mm-hmm.", "ہوں ہوں"), ("Hey Jarvis.", "ہجارویس")])
+@pytest.mark.parametrize(("english", "in_urdu"), [("Hmm.", "ہم"), ("Mm-hmm.", "ہوں ہوں"), ("Hey Kuluchi.", "ہکلوچی")])
 def test_sounds_without_a_language_change_nothing(english, in_urdu):
     assert words.which_language(english, -0.1, in_urdu, lately_urdu=True).urdu
     assert not words.which_language(english, -0.1, in_urdu, lately_urdu=False).urdu
@@ -125,29 +125,29 @@ def test_a_close_call_is_marked():
 @pytest.mark.parametrize(
     ("text", "rest"),
     [
-        ("ہے جاروس کل موسم کیسا رہے گا", "کل موسم کیسا رہے گا"),
-        ("ہجارویس بیٹری کتنی ہے", "بیٹری کتنی ہے"),
-        ("جاویس، سنو", "سنو"),
-        ("ہے جار بس کیا حال ہے", "کیا حال ہے"),
-        ("ہے جاروس", ""),
+        ("ہے کلوچی کل موسم کیسا رہے گا", "کل موسم کیسا رہے گا"),
+        ("ہکلوچی بیٹری کتنی ہے", "بیٹری کتنی ہے"),
+        ("کولوچی، سنو", "سنو"),
+        ("ہے چکن کیا حال ہے", "کیا حال ہے"),
+        ("ہے کلوچی", ""),
     ],
 )
 def test_name_when_woken(text, rest):
     assert words.without_name(text) == (rest, True)
 
 
-@pytest.mark.parametrize("text", ["جاوید کہاں ہے", "کام جاری ہے", "مجھے جواب دو", "جوس لا دو", "جاسوسی ناول"])
+@pytest.mark.parametrize("text", ["کل چار لوگ تھے", "کل چلو", "چکن پکا دو", "کلچر کیا ہے", "گلوکوز لا دو"])
 def test_words_that_only_look_like_his_name(text):
     assert words.without_name(text) == (text, False)
 
 
 def test_a_name_that_only_the_english_recogniser_caught():
-    assert words.without_name("ہے چارلس روم کھولو", other="Hey Jarvis, Chrome Colo.") == ("روم کھولو", True)
+    assert words.without_name("ہے چارلس روم کھولو", other="Hey Kuluchi, Chrome Colo.") == ("روم کھولو", True)
 
 
 def test_name_in_conversation_stays_unless_it_is_a_greeting():
-    assert words.without_name("شکریہ جاروس", already_talking=True) == ("شکریہ جاروس", True)
-    assert words.without_name("ہے جاروس اور کل", already_talking=True) == ("اور کل", True)
+    assert words.without_name("شکریہ کلوچی", already_talking=True) == ("شکریہ کلوچی", True)
+    assert words.without_name("ہے کلوچی اور کل", already_talking=True) == ("اور کل", True)
 
 
 def test_echo():

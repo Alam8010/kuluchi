@@ -15,6 +15,7 @@ import threading
 import time
 import zipfile
 from collections import deque
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 
@@ -23,7 +24,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from kuluchi import brain, choices, config, gpt, gpt_signin, library, offline, phrases, talker
+from kuluchi import brain, choices, cloud, config, door, gpt, gpt_signin, library, offline, phrases, providers, talker
 from kuluchi.config import Settings
 from kuluchi.events import NewBrain
 from kuluchi.pc import PC
@@ -181,6 +182,8 @@ class OpenAI:
         self.web, self.key = web, rsa.generate_private_key(public_exponent=65537, key_size=2048)
         self.scope, self.refreshed, self.refuses, self.nonce, self.revoked = gpt_signin.SCOPES, 0, "", None, []
         self.pages: list[dict[str, str]] = []
+        self.fails, self.exchanged = 0, []  # how often it refuses to hand out tokens, and what it was asked
+        web.answers["/api/accounts/authorize"] = self._page
         public = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(self.key.public_key()))
         web.answers |= {
             "/.well-known/jwks.json": lambda _: (200, {"keys": [public | {"kid": "k1", "use": "sig", "alg": "RS256"}]}),
@@ -202,10 +205,17 @@ class OpenAI:
         def go() -> None:
             wrong = httpx2.get(asks["redirect_uri"] + "?" + urlencode({"code": "evil", "client_id": "evil", "state": "guessed"}))
             assert wrong.status_code == 200
-            self.shown = httpx2.get(asks["redirect_uri"] + "?" + urlencode(back | {"state": asks["state"]})).text
+            self.shown = httpx2.get(asks["redirect_uri"] + "?" + urlencode(back | {"state": asks["state"]}), follow_redirects=True, timeout=20).text
 
         self.thread = threading.Thread(target=go, daemon=True)
         self.thread.start()
+
+    def _page(self, request):
+        """The browser was sent here once more, and they are still signed in."""
+        asks = {name: values[0] for name, values in parse_qs(urlsplit(request.path).query).items()}
+        self.pages.append(asks)
+        back = {"code": "the-code", "client_id": "oaiapp_1", "state": asks["state"]}
+        return 302, b"", {"Location": asks["redirect_uri"] + "?" + urlencode(back)}
 
     def _token(self, request):
         form = dict(parse_qsl(request.body.decode()))
@@ -214,8 +224,12 @@ class OpenAI:
                 return 400, {"error": self.refuses}
             self.refreshed += 1
             return 200, {"access_token": f"access-{self.refreshed}", "refresh_token": f"refresh-{self.refreshed}", "expires_in": 3600}
+        self.exchanged.append(form)
+        if self.fails:
+            self.fails -= 1
+            return 400, {"error": {"code": "invalid_grant", "message": "not today"}}
         asks = self.pages[-1]
-        proof = gpt_signin._short(hashlib.sha256(form["code_verifier"].encode()).digest())
+        proof = door.proof_of(form["code_verifier"])
         assert (form["code"], form["client_id"], form["redirect_uri"], proof) == ("the-code", "oaiapp_1", asks["redirect_uri"], asks["code_challenge"])
         now = int(time.time())
         claims = {"iss": self.web.url, "aud": "oaiapp_1", "sub": "u1", "email": "a@example.com", "iat": now, "exp": now + 600, "nonce": self.nonce or asks["nonce"]}
@@ -245,7 +259,7 @@ def test_signing_in_to_chatgpt(account, openai, tmp_path, web):
     assert asks["client_id"] == "dynamic_agent_client" and asks["agent_name_hint"] == "Kuluchi"
     assert asks["redirect_uri"].startswith("http://127.0.0.1:") and asks["redirect_uri"].endswith("/auth/callback")
     assert asks["ext_agent_host_id"].startswith("urn:uuid:") and asks["resource"] == gpt_signin.API
-    assert "close this page" in openai.shown
+    assert "You are signed in" in openai.shown
     assert account.is_signed_in and account.token() == "access-0" and account.email == "a@example.com"
     assert account.models() == [("gpt-a", "GPT A"), ("gpt-b", "GPT B")]
     # It is still there after a restart, and nobody can read it in the file.
@@ -257,6 +271,33 @@ def test_signing_in_to_chatgpt(account, openai, tmp_path, web):
     signed_in(again, openai)
     assert openai.pages[1]["client_id"] == "oaiapp_1" and "agent_name_hint" not in openai.pages[1]
     assert openai.pages[1]["ext_agent_host_id"] == asks["ext_agent_host_id"]
+
+
+def test_openai_refuses_once_and_then_agrees(account, openai):
+    """The browser goes to OpenAI's page again by itself, with the identity that it got the first time."""
+    openai.fails = 1
+    signed_in(account, openai)
+    assert account.is_signed_in and "You are signed in" in openai.shown
+    first, second = openai.pages
+    assert first["client_id"] == "dynamic_agent_client" and second["client_id"] == "oaiapp_1" and "agent_name_hint" not in second
+    assert first["state"] != second["state"] and first["code_challenge"] != second["code_challenge"] and first["nonce"] != second["nonce"]
+
+
+def test_openai_keeps_refusing(account, openai):
+    openai.fails = 9
+    with pytest.raises(door.SignInProblem, match="Plus and Pro"):
+        account.sign_in(threading.Event(), openai.browser)
+    openai.thread.join(5)
+    assert len(openai.pages) == 2 and not account.is_signed_in
+    assert "OpenAI refused" in openai.shown  # the page in the browser says so too
+    assert account._data["client_id"] == "oaiapp_1"  # for the next try
+
+
+def test_another_identity_is_refused(account, openai):
+    account._data["client_id"] = "oaiapp_9"
+    with pytest.raises(door.SignInProblem, match="didn't accept"):
+        account.sign_in(threading.Event(), openai.browser)
+    assert not openai.exchanged and account._data["client_id"] == "oaiapp_9"
 
 
 def test_tokens_are_renewed_one_at_a_time(account, openai):
@@ -280,19 +321,19 @@ def test_a_sign_in_that_has_ended(account, openai):
 def test_no_internet_doesnt_sign_them_out(account, openai, web):
     signed_in(account, openai)
     account._issuer = "http://127.0.0.1:9"
-    with pytest.raises(gpt_signin.SignInProblem, match="internet"):
+    with pytest.raises(door.SignInProblem, match="internet"):
         account.token(fresh=True)
     assert account.is_signed_in
 
 
 def test_sign_ins_that_must_not_count(account, openai):
-    with pytest.raises(gpt_signin.SignInProblem, match="declined"):
+    with pytest.raises(door.SignInProblem, match="declined"):
         account.sign_in(threading.Event(), lambda page: openai.browser(page, error="access_denied"))
     openai.nonce = "of another sign-in"
-    with pytest.raises(gpt_signin.SignInProblem, match="belong"):
+    with pytest.raises(door.SignInProblem, match="belong"):
         account.sign_in(threading.Event(), openai.browser)
     openai.nonce, openai.scope = None, "openid"
-    with pytest.raises(gpt_signin.SignInProblem, match="permission"):
+    with pytest.raises(door.SignInProblem, match="permission"):
         account.sign_in(threading.Event(), openai.browser)
     assert not account.is_signed_in
     openai.scope = gpt_signin.SCOPES
@@ -303,7 +344,7 @@ def test_sign_ins_that_must_not_count(account, openai):
 def test_a_forged_sign_in_is_refused(account, openai):
     real, openai.key = openai.key, rsa.generate_private_key(public_exponent=65537, key_size=2048)
     assert real is not openai.key
-    with pytest.raises(gpt_signin.SignInProblem, match="checked"):
+    with pytest.raises(door.SignInProblem, match="checked"):
         account.sign_in(threading.Event(), openai.browser)
     assert not account.is_signed_in
 
@@ -314,7 +355,7 @@ def test_signing_in_can_be_cancelled_or_forgotten(account):
     began = time.monotonic()
     account.sign_in(cancelled, lambda page: None)
     assert time.monotonic() - began < 3 and not account.is_signed_in
-    with pytest.raises(gpt_signin.SignInProblem, match="Nobody"):
+    with pytest.raises(door.SignInProblem, match="Nobody"):
         account.sign_in(threading.Event(), lambda page: None, wait=0.1)
 
 
@@ -749,9 +790,11 @@ class PretendClaudeSignIn:
 
 
 @pytest.fixture
-def page(account, monkeypatch, web):
+def page(account, monkeypatch, web, tmp_path):
     monkeypatch.setattr(library, "CATALOGUE", (pretend_model(web),))
-    page = choices.Choices(Settings(), lambda: None, PretendClaudeSignIn(), account)
+    monkeypatch.setattr(providers, "ALL", {one.id: replace(one, api=f"{web.url}/{one.id}") for one in providers.ALL.values()})
+    keys = {id: providers.Key(id, tmp_path / "keys") for id in [*providers.ALL, "claude"]}
+    page = choices.Choices(Settings(), lambda: None, PretendClaudeSignIn(), account, keys, with_plan=True)
     page.events = []
     page.post = page.events.append
     return page
@@ -774,7 +817,7 @@ def test_signing_in_to_claude_and_out_again(page, nothing_is_saved):
     page.press("claude", "sign in")
     assert buttons(page.online()[0]) == ["cancel"]
     wait_until(lambda: page.online()[0].in_use)  # it is the first one, so it is used at once
-    assert page.events == [NewBrain("claude", "Claude")] and nothing_is_saved["brain"] == "claude" and page.in_use == "Claude"
+    assert page.events == [NewBrain("claude", "Claude Sonnet")] and nothing_is_saved["brain"] == "claude" and page.in_use == "Claude Sonnet"
     page.choose_model("claude", "haiku")
     assert nothing_is_saved["everyday_model"] == "haiku" and len(page.events) == 2
     page.press("claude", "sign out")
@@ -811,7 +854,7 @@ def test_choosing_between_claude_and_gpt(page, openai, monkeypatch, nothing_is_s
     assert page.online()[1].note == "Signed in. Using ChatGPT plan" and "got it" not in buttons(page.online()[1])
     page.press("gpt", "use")
     page.choose_model("gpt", "gpt-b")
-    assert page.events[-1] == NewBrain("gpt", "GPT") and nothing_is_saved == {"brain": "gpt", "gpt_model": "gpt-b"}
+    assert page.events[-1] == NewBrain("gpt", "GPT B") and nothing_is_saved == {"brain": "gpt", "gpt_model": "gpt-b"}
 
 
 def test_downloading_using_and_deleting_from_the_page(page, with_engine):
@@ -830,7 +873,7 @@ def test_a_choice_made_before_everything_has_loaded(page):
     page.press("claude", "use")
     early = []
     page.connect(early.append, using="")
-    assert early == [NewBrain("claude", "Claude")]
+    assert early == [NewBrain("claude", "Claude Sonnet")]
     page.connect(early.append, using="claude")
     assert len(early) == 1
 
@@ -863,3 +906,256 @@ def test_claudes_sign_in_program_can_be_cancelled(monkeypatch, tmp_path):
     cancelled.set()
     signing_in.join(5)
     assert not signing_in.is_alive()
+
+
+# ---- Gemini, DeepSeek and OpenRouter ----
+
+
+KEY = "sk-pretend-0123456789"
+
+
+def chunks(*deltas: dict, end: str | None = "stop", usage: int = 700) -> bytes:
+    news = [{"choices": [{"index": 0, "delta": delta}]} for delta in deltas]
+    if end:
+        news.append({"choices": [{"index": 0, "delta": {}, "finish_reason": end}], "usage": {"total_tokens": usage}})
+    return b": still working\n\n" + b"".join(f"data: {json.dumps(one)}\n\n".encode() for one in news) + b"data: [DONE]\n\n"
+
+
+def wants(number: int, name: str, arguments: dict, **more) -> dict:
+    return {"tool_calls": [{"index": number, "id": f"c{name}", "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}, **more}]}
+
+
+@pytest.fixture
+def cloudy(web, tmp_path):
+    def make(provider=providers.GEMINI, **settings):
+        key = providers.Key("x", tmp_path / "keys")
+        key.put(KEY)
+        mind = cloud.Cloud(Settings(**settings), PC(data=tmp_path), deque(maxlen=12), replace(provider, api=web.url), key)
+        mind.replies, mind.requests = [], []
+
+        def answer(request):
+            assert request.headers["Authorization"] == f"Bearer {KEY}"
+            mind.requests.append(json.loads(request.body))
+            reply = mind.replies.pop(0)
+            return reply if isinstance(reply, tuple) else (200, reply)
+
+        web.answers["/chat/completions"] = answer
+        return mind
+
+    return make
+
+
+def test_a_question_to_gemini(cloudy):
+    mind = cloudy(gemini_model="gemini-3.6-flash")
+
+    async def scene():
+        mind.replies = [chunks({"role": "assistant", "content": "The capital"}, {"content": " is Paris."})]
+        assert await reply_of(mind, "capital of France?") == "The capital is Paris."
+        await mind.stop()
+
+    run(scene())
+    [asks] = mind.requests
+    assert asks["model"] == "gemini-3.6-flash" and asks["stream"] and asks["reasoning_effort"] == "low"
+    system, question = asks["messages"]
+    assert "Kuluchi" in system["content"] and "no search tool" in system["content"] and "{" not in system["content"]
+    assert question["role"] == "user" and question["content"].endswith("] capital of France?")
+    names = {tool["function"]["name"] for tool in asks["tools"]}
+    assert {"open_app", "click", "read_screen", "stay_awake"} <= names and "additionalProperties" not in json.dumps(asks["tools"])
+    assert mind._size == 700 and list(mind._recent) == ["They said: capital of France?", "You said: The capital is Paris."]
+
+
+def test_tools_pictures_and_signatures(cloudy):
+    """Gemini signs what it asks for, and wants the signature back. It may also give two calls the same number."""
+    mind = cloudy()
+    used = pretend_tools(mind, look_at_screen=[{"type": "text", "text": "The screen."}, {"type": "image", "data": "QUJD", "mimeType": "image/jpeg"}])
+    signed = {"extra_content": {"google": {"thought_signature": "s1"}}}
+
+    async def scene():
+        mind.replies = [chunks(wants(0, "look_at_screen", {}, **signed), wants(0, "open_app", {"name": "Chrome"}), end="tool_calls"), chunks({"content": "It's open."})]
+        assert (await reply_of(mind, "open Chrome if it isn't on my screen")).endswith("It's open.")
+        await mind.stop()
+
+    run(scene())
+    assert used == [("look_at_screen", {}), ("open_app", {"name": "Chrome"})]
+    asked, first, second, picture = mind.requests[1]["messages"][2:]
+    assert asked["content"] is None and [call["id"] for call in asked["tool_calls"]] == ["clook_at_screen", "copen_app"]
+    assert asked["tool_calls"][0]["extra_content"] == signed["extra_content"] and "index" not in asked["tool_calls"][0]
+    assert first == {"role": "tool", "tool_call_id": "clook_at_screen", "content": "The screen."} and second["content"] == "Done."
+    assert picture["role"] == "user" and picture["content"][1]["image_url"]["url"] == "data:image/jpeg;base64,QUJD"
+
+
+def test_a_call_that_comes_in_pieces(cloudy):
+    mind = cloudy(providers.DEEPSEEK)
+    used = pretend_tools(mind)
+
+    async def scene():
+        pieces = [
+            {"reasoning_content": "Let me"}, {"reasoning_content": " think."},
+            {"tool_calls": [{"index": 0, "id": "a", "function": {"name": "open_app", "arguments": ""}}]},
+            {"tool_calls": [{"index": 0, "function": {"arguments": '{"name": '}}]}, {"tool_calls": [{"index": 0, "function": {"arguments": '"Word"}'}}]},
+        ]
+        mind.replies = [chunks(*pieces, end="tool_calls"), chunks({"content": "Done."})]
+        assert await reply_of(mind, "open Word") == "Done."
+        await mind.stop()
+
+    run(scene())
+    assert used == [("open_app", {"name": "Word"})] and mind.requests[0]["thinking"] == {"type": "disabled"}
+    assert mind.requests[1]["messages"][2]["reasoning_content"] == "Let me think."
+
+
+def test_what_he_says_when_they_refuse(cloudy):
+    mind = cloudy()
+    wrong_key = [{"error": {"code": 400, "message": "API key not valid. Please pass a valid API key.", "status": "INVALID_ARGUMENT"}}]
+    broken = {"error": {"code": 429, "message": "slow down"}, "choices": [{"delta": {"content": ""}, "finish_reason": "error"}]}
+
+    async def scene():
+        for answer, phrase in (
+            ((400, wrong_key), phrases.bad_key("Gemini")),
+            ((401, {"error": {"message": "who?"}}), phrases.bad_key("Gemini")),
+            ((402, {"error": {"code": 402, "message": "Insufficient credits"}}), phrases.no_credit("Gemini")),
+            ((429, b"not even JSON"), phrases.too_much("Gemini")),
+            ((503, {}), phrases.troubled("Gemini")),
+            (f"data: {json.dumps(broken)}\n\n".encode(), phrases.too_much("Gemini")),
+            (chunks({"content": "Half a"}, end=None).replace(b"data: [DONE]\n\n", b""), phrases.lost("Gemini")),
+        ):
+            mind.replies = [answer]
+            with pytest.raises(BrainProblem) as problem:
+                await reply_of(mind, "hello")
+            assert problem.value.phrase == phrase
+        mind.replies = [chunks({"content": "Fine again."})]
+        assert await reply_of(mind, "and now?") == "Fine again."
+        await mind.stop()
+
+    run(scene())
+
+
+def test_a_model_that_cant_see_or_ponder_is_used_without_that(cloudy):
+    mind = cloudy(providers.OPENROUTER)
+    pretend_tools(mind, look_at_screen=[{"type": "text", "text": "The screen."}, {"type": "image", "data": "QUJD", "mimeType": "image/jpeg"}])
+
+    async def scene():
+        no = 404, {"error": {"code": 404, "message": "No endpoints found that support this"}}
+        mind.replies = [no, chunks(wants(0, "look_at_screen", {}), end="tool_calls"), no, chunks({"content": "I see."})]
+        assert (await reply_of(mind, "what's on my screen?")).endswith("I see.")
+        await mind.stop()
+
+    run(scene())
+    assert "reasoning" in mind.requests[0] and "reasoning" not in mind.requests[1]
+    assert "image_url" in json.dumps(mind.requests[2]) and "image_url" not in json.dumps(mind.requests[3])
+
+
+def test_without_a_key(tmp_path):
+    mind = cloud.Cloud(Settings(), PC(data=tmp_path), deque(), providers.GEMINI, providers.Key("none", tmp_path))
+    with pytest.raises(BrainProblem) as problem:
+        asyncio.run(reply_of(mind, "hello"))
+    assert problem.value.phrase == phrases.signed_out("Gemini")
+
+
+def test_a_key_is_kept_so_that_nobody_can_read_it(tmp_path):
+    key = providers.Key("gemini", tmp_path)
+    key.put(KEY)
+    assert KEY.encode() not in (tmp_path / "gemini").read_bytes() and providers.Key("gemini", tmp_path).get() == KEY
+    key.forget()
+    assert not key.is_here and not (tmp_path / "gemini").exists() and not providers.Key("gemini", tmp_path).is_here
+
+
+@pytest.mark.parametrize("typed", ["", "   ", "short", "two words that are long enough", "no-sk-in-front-of-this-one"])
+def test_what_is_no_key(typed):
+    with pytest.raises(door.SignInProblem):
+        providers.tidy(typed, "DeepSeek", "sk-")
+    assert providers.tidy(f'  "{KEY}"\n', "DeepSeek", "sk-") == KEY
+
+
+def card_of(page, id: str) -> choices.Card:
+    return next(card for card in page.online() if card.id == id)
+
+
+def test_adding_a_key_on_the_page(page, web, nothing_is_saved):
+    good = lambda r: (200, {"data": [{"id": "models/gemini-3.6-flash"}, {"id": "models/something-else"}]})  # noqa: E731
+    web.answers["/gemini/models"] = lambda r: good(r) if r.headers["Authorization"] == f"Bearer {KEY}" else (400, [{"error": {"message": "API key not valid"}}])
+    assert buttons(card_of(page, "gemini")) == ["website", "add key"] and card_of(page, "gemini").asks
+    page.press("gemini", "add key", "a-wrong-key-0123456789")
+    wait_until(lambda: "doesn't accept" in card_of(page, "gemini").note)
+    assert not page._keys["gemini"].is_here
+    page.press("gemini", "add key", f" {KEY} ")
+    wait_until(lambda: card_of(page, "gemini").in_use)
+    assert nothing_is_saved == {"gemini_model": "gemini-3.6-flash", "brain": "gemini"} and page.in_use == "Gemini 3.6 Flash"
+    assert page.events == [NewBrain("gemini", "Gemini 3.6 Flash")]
+    page.press("gemini", "sign out")
+    wait_until(lambda: "add key" in buttons(card_of(page, "gemini")))
+    assert page.events[-1] == NewBrain("")
+
+
+OPENROUTER_MODELS = {"data": [
+    {"id": "maker/paid", "name": "Maker: Paid One", "pricing": {"prompt": "0.0000003", "completion": "0.0000012"}},
+    {"id": "z-ai/glm-5.3:free", "name": "Z.ai: GLM 5.3 (free)", "pricing": {"prompt": "0", "completion": "0"}},
+    {"id": "odd/one"},
+]}  # fmt: skip
+
+
+def test_signing_in_to_openrouter(page, web, monkeypatch, nothing_is_saved):
+    exchanged = []
+
+    def browser(address: str) -> None:
+        asks = {name: values[0] for name, values in parse_qs(urlsplit(address).query).items()}
+        assert address.startswith("https://openrouter.ai/auth?") and asks["callback_url"].startswith("http://localhost:")
+
+        def exchange(request):
+            form = json.loads(request.body)
+            exchanged.append(form)
+            return (200, {"key": KEY}) if door.proof_of(form["code_verifier"]) == asks["code_challenge"] else (403, {})
+
+        web.answers["/openrouter/auth/keys"] = exchange
+        back = asks["callback_url"].replace("localhost", "127.0.0.1")
+        threading.Thread(target=lambda: [httpx2.get(back, params={"code": "c", "state": state}, timeout=20) for state in ("guessed", asks["state"])], daemon=True).start()
+
+    real = providers.sign_in_to_openrouter
+    monkeypatch.setattr(providers, "sign_in_to_openrouter", lambda key, cancelled: real(key, cancelled, browser, provider=providers.ALL["openrouter"]))
+    monkeypatch.setattr(providers, "OPENROUTER", providers.ALL["openrouter"])
+    web.answers["/openrouter/key"] = lambda _: (200, {"data": {}})
+    web.answers["/openrouter/models"] = lambda _: (200, OPENROUTER_MODELS)
+    page.press("openrouter", "sign in")
+    wait_until(lambda: card_of(page, "openrouter").in_use)
+    assert len(exchanged) == 1 and page._keys["openrouter"].get() == KEY and page.in_use == "GLM 5.3 (free)"
+    offers = page._offers["openrouter"]
+    assert [offer.name for offer in offers] == ["GLM 5.3 (free)", "odd/one", "Paid One"]
+    assert offers[0].about == "Z.ai · free" and offers[2].about == "Maker · $0.30 in, $1.20 out per million tokens"
+
+
+def test_the_version_for_everybody_asks_for_a_claude_key(page, monkeypatch, tmp_path):
+    """Anthropic doesn't allow it to offer the sign-in to a Claude plan."""
+    from kuluchi import signin
+
+    page._with_plan = False
+    monkeypatch.setattr(signin, "claude_program", lambda: tmp_path / "claude.exe")
+    monkeypatch.setattr(signin, "get_program", lambda progress, cancelled: (progress(0.5), (tmp_path / "claude.exe").touch()))
+    card = card_of(page, "claude")
+    assert buttons(card) == ["website", "add key"] and "plan doesn't include" in card.about
+    assert all(entry.status == "Add a key" for entry in page.everything("claude"))
+    page.press("claude", "add key", "sk-ant-api03-0123456789")
+    wait_until(lambda: card_of(page, "claude").in_use)
+    assert page.in_use_where == "your Claude key"
+
+
+# ---- the lists on the main screen ----
+
+
+def test_every_model_with_its_status(page, with_engine):
+    page._claude.is_in = True
+    page.look()
+    wait_until(lambda: page.everything(only_ready=True))
+    listed = {entry.name: entry for entry in page.everything()}
+    assert listed["Claude Haiku"].status == "Signed in" and listed["GPT"].status == "Sign in"
+    assert listed["DeepSeek Flash"].status == "Add a key" and listed["Grok 4.7"].status == "Sign in" and listed["Pretend 1B"].status == "Download"
+    assert [entry.name for entry in page.everything("signed in")] == ["Claude Sonnet", "Claude Haiku", "Claude Opus"]
+    assert {entry.name for entry in page.everything("free gemma")} == {"Gemma 4 31B (free)"} and not page.everything("nonsense")
+    # Choosing one that is ready
+    assert page.pick(listed["Claude Haiku"]) and page.in_use == "Claude Haiku" and page.events == [NewBrain("claude", "Claude Haiku")]
+    first = page.everything()[0]
+    assert first.name == "Claude Haiku" and first.in_use and first.status == "In use"
+    # downloading one
+    assert page.pick(listed["Pretend 1B"])
+    wait_until(page.on_this_pc)
+    assert page.everything("pretend")[0].status == "Downloaded" and page.in_use == "Claude Haiku"
+    # and one that needs a key first
+    assert not page.pick(listed["DeepSeek Flash"]) and len(page.events) == 1

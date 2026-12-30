@@ -39,7 +39,7 @@ log = logging.getLogger("kuluchi.brain")
 # What it can do with the PC. Reading the screen and clicking on things is too hard for models of this size.
 TOOLS = set(
     "open_app control_window volume media brightness find_files open_file open_in_browser open_settings pc_status power "
-    "remind_me list_reminders cancel_reminder take_note read_notes remember".split()
+    "remind_me list_reminders cancel_reminder take_note read_notes remember stay_awake".split()
 )
 JUST_TALK = "just_talk"
 
