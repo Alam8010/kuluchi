@@ -86,7 +86,7 @@ class Conversation:
         self._stopped_talking_at = 0.0
         self._calm_replies = 0  # in a row, without being disturbed for nothing
         self._fell_asleep_at = time.monotonic()
-        ears.report = self.post
+        ears.report, ears.is_his_own = self.post, self._is_his_own
 
     def post(self, event: object) -> None:
         """Reports something that happened. Can be called from any thread."""
@@ -165,7 +165,7 @@ class Conversation:
 
     async def _on_heard(self, heard: Heard) -> None:
         text, both = heard.text, (heard.text, heard.other)  # the second is from the recogniser of the other language
-        spoken = self._audio.heard(ahead=2) or (self._last_words if heard.over_kuluchi else "")
+        spoken = self._just_said(heard.over_kuluchi)
         log.debug("heard %r, or %r, while or just after saying %r", *both, spoken[-80:])
         self._stopped_talking_at = heard.stopped_at
         if not text:  # just his name
@@ -173,8 +173,7 @@ class Conversation:
             self._go_ahead()
             return
         stop = any(map(words.is_stop, both))
-        # (After a question, his own words are likely to be the answer: "At five or at six?" "At six.")
-        if any(words.is_echo(hearing, spoken) for hearing in both) and not stop and not spoken.endswith(("?", "؟")):
+        if self._is_his_own(*both, spoken):
             self._false_alarm()
             self._carry_on()
             return
@@ -206,6 +205,16 @@ class Conversation:
         elif heard.close_call:
             note += f'(To an Urdu ear it was: "{heard.other}") '
         self._start(self._answer(note + text))
+
+    def _just_said(self, over_kuluchi: bool = True) -> str:
+        return self._audio.heard(ahead=2) or (self._last_words if over_kuluchi else "")
+
+    def _is_his_own(self, text: str, other: str, spoken: str | None = None) -> bool:
+        """Is that only his own voice, picked up by the microphone? The ears ask this too, from their thread."""
+        spoken = self._just_said() if spoken is None else spoken
+        if any(map(words.is_stop, (text, other))) or spoken.endswith(("?", "؟")):
+            return False  # after a question, his own words are likely to be the answer: "At five or at six?" "At six."
+        return words.is_echo(text, spoken) or words.is_echo(other, spoken)
 
     async def _on_tapped(self) -> None:
         asleep, busy = not self._ears.awake, bool(self._reply)

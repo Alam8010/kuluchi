@@ -253,7 +253,8 @@ def _name_in(words: list[str], within: int = 12) -> tuple[int, int] | None:
     for i, word in enumerate(words[:within]):
         if _KULUCHI.fullmatch(word) or _HEY_CHICKEN.fullmatch(word):
             return i, i + 1
-        if _CHICKEN.fullmatch(word) and i and words[i - 1] in _HEY:  # without a "hey" it is just a chicken
+        # Without a "hey" it is just a chicken. The Urdu one can also mean "is", unless it comes first: "یہ ہے چکن".
+        if _CHICKEN.fullmatch(word) and i and words[i - 1] in _HEY and (i == 1 or words[i - 1] != "ہے"):
             return i, i + 1
         joined = word + "".join(words[i + 1 : i + 2])  # "Kulu Chi"
         if word != joined and words[i + 1].startswith(("ch", "چ")) and _KULUCHI.fullmatch(joined):

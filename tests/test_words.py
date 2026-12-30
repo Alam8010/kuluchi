@@ -199,7 +199,7 @@ def test_he_is_called(text):
 @pytest.mark.parametrize(
     "text",
     ["", "The chicken is ready.", "Chicken for dinner?", "Hey Lucy.", "Hey, check the kitchen.", "I told her about Kuluchi and the others yesterday, Kuluchi",
-     "Hey, cool.", "Hey Coach.", "Hey, Gucci is expensive.", "کل چکن پکانا ہے"],
+     "Hey, cool.", "Hey Coach.", "Hey, Gucci is expensive.", "کل چکن پکانا ہے", "یہ ہے چکن", "کھانے میں ہے چکن"],
 )  # fmt: skip
 def test_he_is_not_called(text):
     assert not words.calls_him(text)

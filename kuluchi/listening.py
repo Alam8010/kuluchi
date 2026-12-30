@@ -39,6 +39,7 @@ class Ears(threading.Thread):
     PAUSE = 0.2  # this much silence is worth asking "was that the end?"
     A_MOMENT = 0.7  # how long to wait when more may follow, but probably won't
     CALL = 1.9  # his name comes within the first so many seconds of what somebody says
+    SURE = -0.25  # how sure the English recogniser is when it was English; see Transcriber
     BREATH = 0.3  # after a pause as long as this, the next words may be the beginning of something new
     LEAD_IN = 0.5  # sound kept from just before someone was noticed talking
     LONG = 8.0  # stretches longer than this are transcribed as they go
@@ -52,6 +53,7 @@ class Ears(threading.Thread):
     def __init__(self, settings: Settings) -> None:
         super().__init__(name="ears", daemon=True)
         self.report: Callable[[object], None] = lambda event: None
+        self.is_his_own: Callable[[str, str], bool] = lambda text, other: False  # are these the words he is just saying?
         self._patience = settings.patience_seconds
         self._interruptible = settings.let_me_interrupt
         self._pool, self._urdu_pool = ThreadPoolExecutor(1, "transcriber"), ThreadPoolExecutor(1, "Urdu transcriber")
@@ -155,18 +157,21 @@ class Ears(threading.Thread):
         if not self._called and not self._call_over and length - self._call_judged > 0.3:
             if self._call_pause >= self.PAUSE or length >= max(self.CALL, self._call_judged + 0.6):
                 self._call_judged = length
-                self._called = self._pool.submit(self._is_call, np.concatenate([chunk for chunk, _ in self._call]))
+                self._called = self._pool.submit(self._is_call, np.concatenate([chunk for chunk, _ in self._call]), over_kuluchi)
         if not self._called and self._call_pause >= (self.BREATH if self._call_over else 1.2):
             self._hang_up()
             if not self.awake:
                 full_speed(False)
 
-    def _is_call(self, audio: np.ndarray) -> str:
+    def _is_call(self, audio: np.ndarray, over_kuluchi: bool) -> str:
         """ "yes", "no", or "maybe" if there was only a "Hey" so far."""
         started = time.perf_counter()
-        text, _ = self._transcribe(audio)
+        text, sure = self._transcribe(audio)
         called = words.calls_him(text)
-        if not called and self._transcribe_urdu and words.may_be_hey(text):  # the other recogniser may understand it better
+        # In Urdu, English ears hear nonsense, and aren't sure of it. Then the other recogniser may understand it better.
+        # (They aren't sure of his own echo either, and listening to that twice would make him stumble.)
+        unsure = sure < self.SURE and not over_kuluchi
+        if not called and self._transcribe_urdu and (unsure or words.may_be_hey(text)):
             called = words.calls_him(self._urdu_pool.submit(self._listen_for_urdu, audio).result())
         if called:
             log.info("he was called; %.0f ms to be sure of it", 1000 * (time.perf_counter() - started))
@@ -259,6 +264,8 @@ class Ears(threading.Thread):
         finished = sounds_finished > 0.5 and not words.trails_off(text)
         if not self._earlier and (named or words.calls_him(text)) and not words.without_name(text, other=heard.other)[0]:
             wait = self.A_MOMENT  # after only his name, the question may follow at once
+        elif self._over_kuluchi and self.is_his_own(text, heard.other):
+            wait = 0.0  # his own echo; nobody is going to finish that sentence
         elif finished and (sounds_finished > 0.9 or not text.endswith((",", "،"))) or words.is_whole_answer(text):
             wait = 0.0
         elif self._over_kuluchi and words.is_acknowledgement(text):
