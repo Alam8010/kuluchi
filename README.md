@@ -231,3 +231,6 @@ PC, so you can remove those whenever you like.
 | Knowing when you have finished | Smart Turn v3.2, Silero VAD | BSD 2-Clause, MIT |
 | The British voices' pronunciation | phonemizer and eSpeak NG | GPL 3.0 or later |
 | The installer | PyInstaller, Inno Setup | GPL with an exception for the programs it makes; Inno Setup License |
+
+Kuluchi himself is free software under the [GNU General Public License](LICENSE), version 3 or later: anybody may use, share
+and change him, as long as what they share stays under the same licence. He comes without any warranty.
