@@ -4,6 +4,8 @@ A small yellow chicken who lives on this PC. You talk, he talks back, and he can
 speaks English and Urdu, and you choose what he thinks with: Claude, GPT, Gemini, DeepSeek, one of hundreds of models on
 OpenRouter, or a free model that runs on this PC and needs no internet.
 
+**His website:** [kuluchi.vercel.app](https://kuluchi.vercel.app)
+
 **Get him:** download `Kuluchi-Setup.exe` from [Releases](https://github.com/Alam8010/kuluchi/releases), open it, and start
 Kuluchi from the Start menu. It is for Windows 10 and 11. The first time he downloads his ears and his voice (1.7 GB).
 Windows may say "Windows protected your PC", because the installer isn't signed with a paid certificate: press **More
